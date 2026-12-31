@@ -27,6 +27,12 @@ const roots = () => ({
 /** @type {BrowserWindow|null} */
 let win = null;
 
+// 菜单项只发命令，具体做什么由渲染进程决定（润色状态机在 app.js 里）
+function sendCommand(focused, cmd) {
+  const target = focused || win;
+  if (target && !target.isDestroyed()) target.webContents.send('menu:command', cmd);
+}
+
 // macOS 菜单栏左上角显示的是 app bundle 的名字（打包后 = productName）；这里只保证菜单结构对，
 // 并且「编辑」菜单存在——否则编辑框里的 ⌘C / ⌘V 快捷键不生效。
 function setupMenu() {
@@ -37,6 +43,12 @@ function setupMenu() {
         label: APP_NAME,
         submenu: [
           { role: 'about', label: `关于${APP_NAME}` },
+          { type: 'separator' },
+          {
+            label: '设置…',
+            accelerator: 'CmdOrCtrl+,',
+            click: (_item, focused) => sendCommand(focused, 'settings'),
+          },
           { type: 'separator' },
           { role: 'hide', label: `隐藏${APP_NAME}` },
           { role: 'hideOthers', label: '隐藏其他' },
@@ -55,6 +67,13 @@ function setupMenu() {
           { role: 'copy', label: '复制' },
           { role: 'paste', label: '粘贴' },
           { role: 'selectAll', label: '全选' },
+          { type: 'separator' },
+          {
+            // 键盘党不必去工具栏找按钮
+            label: '润色当前文本',
+            accelerator: 'CmdOrCtrl+Shift+P',
+            click: (_item, focused) => sendCommand(focused, 'polish'),
+          },
         ],
       },
       {

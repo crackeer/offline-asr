@@ -1,7 +1,7 @@
 {
   "name": "offline-asr-desktop",
   "productName": "离线语音转文字",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "本地离线语音转文字桌面应用（Electron + tinyasr WebAssembly）",
   "main": "src/main/main.js",
   "license": "Apache-2.0",
@@ -11,6 +11,8 @@
     "models": "node tools/fetch-models.mjs",
     "verify:wasm": "node tools/verify-wasm.mjs",
     "verify:worker": "node tools/verify-worker.mjs",
+    "verify:polish": "node tools/verify-polish.mjs",
+    "stub": "node tools/polish-stub-server.mjs",
     "smoke": "electron tools/smoke-electron.js",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",

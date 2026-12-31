@@ -79,13 +79,32 @@ function add(input) {
   });
 }
 
-/** 用户停止后手工改字：直接覆盖这条记录的文本 */
-function update(id, text) {
+/**
+ * 用户停止后手工改字 / 采用润色：覆盖这条记录的文本。
+ * meta 是可选的润色元数据（isItem 不校验它们，旧文件照读）：
+ *   original：第一次润色前的原文，只在第一次采用时写入，供「对比原文 / 回滚」；
+ *   polish：{style, model, at}，传 null 表示撤销/清掉风格标签。
+ */
+function update(id, text, meta) {
   return enqueue(async () => {
     const all = await readAll();
     const it = all.find((x) => x.id === id);
     if (!it) return null;
     it.text = clip(text);
+    if (meta && typeof meta === 'object') {
+      if (typeof meta.original === 'string' && meta.original && !it.original) {
+        it.original = clip(meta.original);
+      }
+      if (meta.polish === null) {
+        delete it.polish;
+      } else if (meta.polish && typeof meta.polish === 'object') {
+        it.polish = {
+          style: typeof meta.polish.style === 'string' ? meta.polish.style : '',
+          model: typeof meta.polish.model === 'string' ? meta.polish.model : '',
+          at: typeof meta.polish.at === 'string' ? meta.polish.at : new Date().toISOString(),
+        };
+      }
+    }
     await persist();
     return { ...it };
   });

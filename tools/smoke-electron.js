@@ -6,7 +6,8 @@
 //   4) 语言选项只有 简体 / 繁体 / English，默认简体中文
 //   5) 把 wav 按 40ms 一包灌给 Worker，停止录音后：文本可编辑、复制进剪贴板、历史记录落盘
 //   6) 改字后历史记录同步、历史记录能再复制和删除
-//   7) 会话轮换、缺模型提示
+//   7) 润色：本地假 OpenAI 服务跑通「预览 → 采用 → 撤销」，以及变长 / 丢数字 / 401 / 空返回 / 拒答 / 网络 / 限额
+//   8) 会话轮换、缺模型提示
 // 用法：
 //   npx electron tools/smoke-electron.js [音频文件]
 //   TINYASR_EXPECT_MISSING=1 TINYASR_MODEL_DIR=/tmp/empty-models npx electron tools/smoke-electron.js   # 缺模型模式
@@ -18,6 +19,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { execFileSync } = require('node:child_process');
 
 const { registerScheme, registerHandler, origin } = require('../src/main/protocol');
@@ -34,6 +36,10 @@ const APP_TITLE = '离线语音转文字';
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tinyasr-smoke-user-'));
 app.setPath('userData', userData);
 const historyFile = path.join(userData, 'history.json');
+
+// 润色的假 Key 走环境变量（产品本身支持的覆盖方式）：smoke 不碰 macOS 钥匙串，也不会弹系统授权框
+const SMOKE_KEY = 'sk-smoke-test-key-4321';
+process.env.OFFLINE_ASR_LLM_KEY = SMOKE_KEY;
 
 const results = [];
 const ok = (m) => {
@@ -404,7 +410,319 @@ app.whenReady().then(async () => {
       console.log('（没给音频文件，跳过实时出词 / 编辑 / 复制 / 历史记录验证）');
     }
 
-    // 6) 会话轮换（长会话内存兜底）：直接给 Worker 发 start / audio / rotate / stop
+    // 6) 润色：起一个本地假 OpenAI 服务，验证「预览 → 采用 → 撤销」与各类失败（不联网、不烧 token）
+    {
+      const { createStubServer } = await import(pathToFileURL(path.join(__dirname, 'polish-stub-server.mjs')).href);
+      const stub = await createStubServer();
+      const evalPage = (js) => win.webContents.executeJavaScript(js);
+      const P = '我们明天下午三点开会，讨论 2026 年的预算，大概 35% 要砍掉。';
+      const WANT = `您好，${P.replace(/你/g, '您')}`;
+      try {
+        // 6a) preload 暴露面：不能有任何读回明文 Key 的方法
+        const names = JSON.parse(await evalPage(`JSON.stringify(Object.keys(window.tinyasr))`));
+        const leaky = names.filter((k) => /key/i.test(k) && k !== 'setKey' && k !== 'clearKey');
+        leaky.length
+          ? bad('preload 里有可疑的 Key 方法：' + leaky.join(', '))
+          : ok(`preload 暴露 ${names.length} 个方法，没有能读回明文 Key 的入口`);
+
+        // 6b) 配置指向假服务（回环地址 = 不出本机，所以不会弹外发确认）
+        const cfgStr = await evalPage(`
+          (async () => {
+            await window.tinyasr.saveSettings({ llm: { preset: 'custom', baseURL: ${json(stub.baseURL)}, model: 'stub-normal' }, limits: { perMinute: 20, perDay: 100 } });
+            return JSON.stringify(await window.tinyasr.getSettings());
+          })()
+        `);
+        cfgStr.includes(SMOKE_KEY) ? bad('设置接口把明文 Key 返回给了渲染进程') : ok('设置接口只给 hasKey / masked，没有明文 Key');
+        const cfg = JSON.parse(cfgStr);
+        cfg.isLocal && cfg.targetHost === `127.0.0.1:${stub.port}`
+          ? ok(`回环地址判为本机（不出本机）：${cfg.targetHost}`)
+          : bad(`目标地址识别不对：${json({ host: cfg.targetHost, isLocal: cfg.isLocal })}`);
+        cfg.hasKey && cfg.fromEnv && cfg.canClear === false
+          ? ok(`Key 来自环境变量，只下发掩码 ${cfg.masked}`)
+          : bad(`Key 状态不对：${json({ hasKey: cfg.hasKey, source: cfg.keySource })}`);
+
+        // 6c) 造一段可编辑文本 + 一条历史记录（不依赖音频）
+        const setup = JSON.parse(await evalPage(`
+          (async () => {
+            enterEditMode(${json(P)});
+            const item = await window.tinyasr.historyAdd({ at: new Date().toISOString(), lang: 'zh-Hans', langLabel: '简体中文', text: ${json(P)} });
+            session.historyId = item.id;
+            await reloadHistory();
+            updateButtons();
+            return JSON.stringify({ id: item.id, disabled: document.getElementById('polish').disabled });
+          })()
+        `));
+        setup.disabled === false ? ok('可编辑且有文本时「润色」可点') : bad('有文本但「润色」不可点');
+
+        // 6d) 正常润色：只出预览，不动原文
+        stub.requests.length = 0;
+        const p1 = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polish').click();
+            for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(150);
+            return JSON.stringify({
+              status: polish.status,
+              code: polish.error && polish.error.code,
+              preview: document.getElementById('polishBody').textContent,
+              applyText: document.getElementById('polishApply').textContent,
+              paneHidden: document.getElementById('polishPane').hidden,
+              target: document.getElementById('polishTarget').textContent,
+              tooltip: document.getElementById('polish').title,
+              guardHidden: document.getElementById('polishGuard').hidden,
+              guardOk: polish.result && polish.result.guard && polish.result.guard.ok,
+              editor: document.getElementById('editor').value,
+              statusText: document.getElementById('status').textContent,
+            });
+          })()
+        `));
+        console.log('  状态栏：' + p1.statusText);
+        p1.status === 'done' ? ok('润色成功（状态 done）') : bad(`润色没成功：${json(p1)}`);
+        p1.preview === WANT ? ok(`预览显示润色结果：${p1.preview.slice(0, 34)}…`) : bad(`预览内容不对：${json(p1.preview)}`);
+        p1.editor === P ? ok('预览阶段原文一个字都没改（不直接替换）') : bad(`原文被直接改了：${json(p1.editor)}`);
+        !p1.paneHidden ? ok('右侧出现并排对比面板') : bad('预览面板没出现');
+        p1.guardOk === true && p1.guardHidden === true ? ok('三重校验通过，没有误报') : bad(`校验误报：${json({ ok: p1.guardOk, hidden: p1.guardHidden })}`);
+        p1.applyText === '采用' ? ok('校验通过时按钮是「采用」') : bad('按钮文案不对：' + p1.applyText);
+        /127\.0\.0\.1/.test(p1.target) && /127\.0\.0\.1/.test(p1.tooltip)
+          ? ok(`目标地址始终可见：${p1.target}`)
+          : bad(`目标地址没显示出来：${json({ target: p1.target, tooltip: p1.tooltip })}`);
+
+        const chats = stub.requests.filter((r) => r.url.endsWith('/chat/completions'));
+        chats.length === 1 ? ok('只发了 1 次请求（没有偷偷重试）') : bad(`请求次数不对：${chats.length}`);
+        chats[0] && chats[0].auth === `Bearer ${SMOKE_KEY}`
+          ? ok('Key 由主进程拼进 Authorization 头（渲染进程看不到）')
+          : bad(`请求头不对：${json(chats[0] && chats[0].auth)}`);
+        chats[0] && chats[0].charsIn === P.length
+          ? ok(`发出去的就是编辑框里的文本（${chats[0].charsIn} 字）`)
+          : bad(`发出去的文本不对：${json(chats[0] && chats[0].charsIn)}`);
+
+        // 6e) 采用：写回编辑框 + 并进同一条历史记录（不新增条目）
+        const p2 = JSON.parse(await evalPage(`
+          (async () => {
+            document.getElementById('polishApply').click();
+            await new Promise((r) => setTimeout(r, 800));
+            const list = await window.tinyasr.historyList();
+            const tag = document.querySelector('#histlist .hist-tag');
+            return JSON.stringify({
+              editor: document.getElementById('editor').value,
+              undoHidden: document.getElementById('undoPolish').hidden,
+              paneHidden: document.getElementById('polishPane').hidden,
+              statusText: document.getElementById('status').textContent,
+              count: list.length,
+              hist: list[0],
+              tag: tag ? tag.textContent : '',
+            });
+          })()
+        `));
+        p2.editor === WANT ? ok('点「采用」后编辑框变成润色结果') : bad(`采用没写回编辑框：${json(p2.editor)}`);
+        p2.count === 1 && p2.hist.text === WANT
+          ? ok('历史记录并成同一条（没有多出重复条目）')
+          : bad(`历史记录不对：${json({ count: p2.count, text: p2.hist && p2.hist.text })}`);
+        p2.hist.original === P ? ok('历史记录留了润色前的原文（original）') : bad(`没留 original：${json(p2.hist && p2.hist.original)}`);
+        p2.hist.polish && p2.hist.polish.style === 'business' ? ok('历史记录带了润色元数据（风格：商务）') : bad('历史记录没带润色元数据');
+        p2.tag === '商务' ? ok('历史面板上出现风格标签') : bad('历史面板没有风格标签：' + p2.tag);
+        !p2.undoHidden ? ok('出现「撤销润色」入口') : bad('没有撤销入口');
+        p2.paneHidden ? ok('采用后收起预览面板') : bad('采用后预览面板没收起');
+
+        const diskP = JSON.parse(fs.readFileSync(historyFile, 'utf8'));
+        diskP.length === 1 && diskP[0].polish && diskP[0].polish.style === 'business' && diskP[0].original === P
+          ? ok('历史记录落盘时也带上了 original / polish')
+          : bad(`落盘内容不对：${json(diskP)}`);
+
+        // 6f) 撤销：编辑框和历史记录一起回滚，风格标签一起摘掉
+        const p3 = JSON.parse(await evalPage(`
+          (async () => {
+            document.getElementById('undoPolish').click();
+            await new Promise((r) => setTimeout(r, 800));
+            const list = await window.tinyasr.historyList();
+            return JSON.stringify({
+              editor: document.getElementById('editor').value,
+              undoHidden: document.getElementById('undoPolish').hidden,
+              hist: list[0],
+              tag: document.querySelector('#histlist .hist-tag') ? 'yes' : '',
+            });
+          })()
+        `));
+        p3.editor === P && p3.hist.text === P ? ok('「撤销润色」把编辑框和历史记录都回滚到原文') : bad(`撤销没回滚：${json(p3)}`);
+        !p3.hist.polish && !p3.tag ? ok('撤销后风格标签一起去掉') : bad('撤销后还留着风格标签');
+        p3.undoHidden ? ok('撤销后入口收起（只留一级撤销）') : bad('撤销入口没收起');
+
+        // 6g) 长文本切块：约 830 字 → 分 2 次请求，段落分隔在拼回来时保留
+        const LONG = `${'这是一段用来测试切块的中文文本，里面有 2026 年的数字。'.repeat(16)}\n\n${'第二段继续说别的事情，也带一个 35% 的百分比。'.repeat(16)}`;
+        await evalPage(`
+          (async () => {
+            enterEditMode(${json(LONG)});
+            session.historyId = null;
+            updateButtons();
+          })()
+        `);
+        stub.requests.length = 0;
+        const pc = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polish').click();
+            for (let i = 0; i < 120 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(150);
+            const out = {
+              status: polish.status,
+              chunks: polish.result && polish.result.chunks,
+              preview: polish.result && polish.result.text,
+              guardOk: polish.result && polish.result.guard && polish.result.guard.ok,
+              editor: document.getElementById('editor').value,
+            };
+            document.getElementById('polishDiscard').click();
+            await wait(150);
+            return JSON.stringify(out);
+          })()
+        `));
+        const chunksSent = stub.requests.filter((r) => r.url.endsWith('/chat/completions')).length;
+        pc.status === 'done' && pc.chunks >= 2 && chunksSent === pc.chunks
+          ? ok(`长文本切成 ${pc.chunks} 段串行请求（实际发了 ${chunksSent} 次）`)
+          : bad(`切块请求不对：${json({ status: pc.status, chunks: pc.chunks, sent: chunksSent })}`);
+        pc.preview && pc.preview.includes('\n\n')
+          ? ok('多段结果拼回来时段落分隔还在（没被粘成一行）')
+          : bad('多段结果丢了段落分隔：' + json(pc.preview && pc.preview.slice(0, 40)));
+        pc.guardOk === true ? ok('切块后事实校验仍通过') : bad('切块后校验有误报');
+        pc.editor === LONG ? ok('切块润色同样不改原文') : bad('切块润色改了原文');
+
+        // 恢复成单段文本，后面的校验用例都基于它
+        await evalPage(`
+          (async () => {
+            enterEditMode(${json(P)});
+            session.historyId = null;
+            updateButtons();
+          })()
+        `);
+
+        // 6h) 校验兜底：变长 / 丢数字 → 展示结果但默认不建议采用，「放弃」后原文不变
+        for (const [model, wantCode, label] of [
+          ['stub-long', '', '返回 1.8× 变长'],
+          ['stub-drop-number', 'E_GUARD_FACT', '丢了数字'],
+        ]) {
+          await evalPage(`window.tinyasr.saveSettings({ llm: { model: ${json(model)} } })`);
+          const g = JSON.parse(await evalPage(`
+            (async () => {
+              const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+              document.getElementById('polish').click();
+              for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+              await wait(150);
+              const out = {
+                status: polish.status,
+                code: (polish.result && polish.result.guard && polish.result.guard.code) || (polish.error && polish.error.code),
+                guardHidden: document.getElementById('polishGuard').hidden,
+                guardText: document.getElementById('polishGuard').textContent,
+                applyText: document.getElementById('polishApply').textContent,
+                editor: document.getElementById('editor').value,
+              };
+              document.getElementById('polishDiscard').click();
+              await wait(200);
+              out.afterDiscard = document.getElementById('editor').value;
+              out.paneHidden = document.getElementById('polishPane').hidden;
+              return JSON.stringify(out);
+            })()
+          `));
+          console.log('  校验提示：' + g.guardText);
+          g.status === 'done' && g.guardHidden === false
+            ? ok(`${label}：结果照常展示，但明确标了校验警告`)
+            : bad(`${label}：没触发校验 ${json(g)}`);
+          !wantCode || g.code === wantCode ? ok(`${label}：校验码 ${g.code}`) : bad(`${label}：校验码不对 ${g.code}`);
+          g.applyText === '仍要采用' ? ok(`${label}：按钮变成「仍要采用」（默认不采用）`) : bad(`${label}：按钮文案不对 ${g.applyText}`);
+          g.editor === P && g.afterDiscard === P && g.paneHidden ? ok(`${label}：「放弃」后原文不变、面板收起`) : bad(`${label}：放弃后状态不对 ${json(g)}`);
+        }
+
+        // 6i) 各类失败：一律不改原文，并给出可读的错误
+        for (const [model, wantCode, label] of [
+          ['stub-empty', 'E_EMPTY', '模型返回空内容'],
+          ['stub-bad', 'E_BAD_RESPONSE', '返回结构不符'],
+          ['stub-refusal', 'E_REFUSAL', '模型拒答'],
+          ['stub-401', 'E_AUTH', 'Key 无效（401）'],
+          ['stub-404', 'E_MODEL', '模型不存在（404）'],
+        ]) {
+          await evalPage(`window.tinyasr.saveSettings({ llm: { model: ${json(model)} } })`);
+          const f = JSON.parse(await evalPage(`
+            (async () => {
+              const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+              document.getElementById('polish').click();
+              for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+              await wait(150);
+              const out = {
+                status: polish.status,
+                code: polish.error && polish.error.code,
+                msg: document.getElementById('polishBody').textContent,
+                editor: document.getElementById('editor').value,
+                applyHidden: document.getElementById('polishApply').hidden,
+              };
+              document.getElementById('polishDiscard').click();
+              await wait(150);
+              return JSON.stringify(out);
+            })()
+          `));
+          f.status === 'failed' && f.code === wantCode
+            ? ok(`${label}：失败并给出 ${wantCode}`)
+            : bad(`${label}：错误码不对 ${json({ status: f.status, code: f.code })}`);
+          f.editor === P ? ok(`${label}：原文未改动`) : bad(`${label}：原文被改了`);
+          f.applyHidden ? ok(`${label}：没有可点的「采用」`) : bad(`${label}：失败状态还能点「采用」`);
+          console.log('  错误文案：' + f.msg.split('\n')[0]);
+        }
+
+        // 6j) 地址校验与网络错误
+        const badUrl = JSON.parse(
+          await evalPage(`
+            (async () => {
+              await window.tinyasr.saveSettings({ llm: { model: 'stub-normal', baseURL: 'http://example.com/v1' } });
+              return JSON.stringify(await window.tinyasr.polishRun({ text: ${json(P)}, styleId: 'business' }));
+            })()
+          `)
+        );
+        badUrl.code === 'E_BAD_URL' ? ok('http 非本机地址被拒（E_BAD_URL，Key 不会明文发出去）') : bad(`地址校验不对：${json(badUrl)}`);
+
+        const net = JSON.parse(
+          await evalPage(`
+            (async () => {
+              await window.tinyasr.saveSettings({ llm: { baseURL: 'http://127.0.0.1:1/v1' } });
+              return JSON.stringify(await window.tinyasr.polishRun({ text: ${json(P)}, styleId: 'business' }));
+            })()
+          `)
+        );
+        net.code === 'E_NETWORK' ? ok('本机服务连不上时报 E_NETWORK') : bad(`网络错误映射不对：${json(net)}`);
+
+        // 6k) 没配 Key：不发请求，直接引导去设置
+        delete process.env.OFFLINE_ASR_LLM_KEY;
+        const noKey = JSON.parse(
+          await evalPage(`(async () => JSON.stringify(await window.tinyasr.polishRun({ text: ${json(P)}, styleId: 'business' })))()`)
+        );
+        process.env.OFFLINE_ASR_LLM_KEY = SMOKE_KEY;
+        noKey.code === 'E_NO_KEY' ? ok('没配 Key 时直接 E_NO_KEY（不发请求）') : bad(`E_NO_KEY 映射不对：${json(noKey)}`);
+
+        // 6l) 限额：本分钟已成功 3 次，上限压到 1 就该被拦住
+        const usage1 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.getUsage()))()`));
+        usage1.dayUsed >= 3 ? ok(`用量计数：今日 ${usage1.dayUsed} 次 · 约 ${usage1.tokensToday} tokens`) : bad(`用量计数不对：${json(usage1)}`);
+        const rl = JSON.parse(
+          await evalPage(`
+            (async () => {
+              await window.tinyasr.saveSettings({ llm: { baseURL: ${json(stub.baseURL)}, model: 'stub-normal' }, limits: { perMinute: 1, perDay: 100 } });
+              return JSON.stringify(await window.tinyasr.polishRun({ text: ${json(P)}, styleId: 'business' }));
+            })()
+          `)
+        );
+        rl.code === 'E_RATE_LIMIT' && rl.retryAfterSec > 0 ? ok(`限流生效：${rl.message}`) : bad(`限流没生效：${json(rl)}`);
+        const usage2 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.resetUsage()))()`));
+        usage2.minuteUsed === 0 && usage2.dayUsed === 0 ? ok('「清零今日计数」生效') : bad(`清零没生效：${json(usage2)}`);
+
+        // 6m) 日志只记元信息：不能有正文，也不能有 Key
+        const usageRaw = fs.readFileSync(path.join(userData, 'usage.json'), 'utf8');
+        const logRaw = fs.readFileSync(path.join(userData, 'polish-log.jsonl'), 'utf8');
+        !logRaw.includes(P.slice(0, 8)) && !usageRaw.includes(P.slice(0, 8))
+          ? ok('polish-log.jsonl / usage.json 里没有正文')
+          : bad('日志里出现了正文');
+        !logRaw.includes(SMOKE_KEY) && !usageRaw.includes(SMOKE_KEY) ? ok('polish-log.jsonl / usage.json 里没有 Key') : bad('日志里出现了 Key');
+      } finally {
+        await stub.close();
+      }
+    }
+
+    // 7) 会话轮换（长会话内存兜底）：直接给 Worker 发 start / audio / rotate / stop
     const rot = await win.webContents.executeJavaScript(`
       (async () => {
         const out = { errors: [], rotated: 0, started: 0 };
@@ -435,7 +753,7 @@ app.whenReady().then(async () => {
         ? ok('会话轮换正常（finish → 新 session，时间戳加偏移）')
         : bad(`会话轮换状态异常：${json(rot)}`);
 
-    // 7) 模型齐全时不应出现缺模型警告
+    // 8) 模型齐全时不应出现缺模型警告
     const notice = await win.webContents.executeJavaScript(
       `JSON.stringify({ hidden: document.getElementById('notice').hidden, text: document.getElementById('notice').textContent })`
     );

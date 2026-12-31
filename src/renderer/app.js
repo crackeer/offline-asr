@@ -1,6 +1,7 @@
 'use strict';
-// 渲染进程：界面 + 麦克风采集 + 三段式字幕 + 停止后可编辑 / 一键复制 / 历史记录。
+// 渲染进程：界面 + 麦克风采集 + 三段式字幕 + 停止后可编辑 / 一键复制 / 历史记录 / 润色。
 // 识别全在 Worker 里（wasm），这里只做：把 16k / 单声道 / f32 的音频喂进去，把事件渲染成字幕。
+// 润色不直接改原文：先并排预览，用户点「采用」才写回，并且可以撤销（主进程负责真正发请求）。
 
 const api = window.tinyasr;
 
@@ -39,6 +40,41 @@ const ui = {
   modeldir: $('modeldir'),
   opendir: $('opendir'),
   toast: $('toast'),
+  // 润色
+  polish: $('polish'),
+  polishCaret: $('polishCaret'),
+  polishMenu: $('polishMenu'),
+  polishMenuNote: $('polishMenuNote'),
+  polishMenuList: $('polishMenuList'),
+  polishPane: $('polishPane'),
+  polishTitle: $('polishTitle'),
+  polishTarget: $('polishTarget'),
+  polishBody: $('polishBody'),
+  polishGuard: $('polishGuard'),
+  polishApply: $('polishApply'),
+  polishDiscard: $('polishDiscard'),
+  polishRetry: $('polishRetry'),
+  undoPolish: $('undoPolish'),
+  // 设置 / 隐私确认
+  settingsModal: $('settingsModal'),
+  setPreset: $('setPreset'),
+  setBase: $('setBase'),
+  setModel: $('setModel'),
+  setKey: $('setKey'),
+  setKeyState: $('setKeyState'),
+  setPerMin: $('setPerMin'),
+  setPerDay: $('setPerDay'),
+  setUsage: $('setUsage'),
+  setTest: $('setTest'),
+  setTestBtn: $('setTestBtn'),
+  setResetUsage: $('setResetUsage'),
+  setCancel: $('setCancel'),
+  setSave: $('setSave'),
+  privacyModal: $('privacyModal'),
+  privacyHost: $('privacyHost'),
+  privacyAck: $('privacyAck'),
+  privacyOk: $('privacyOk'),
+  privacyCancel: $('privacyCancel'),
 };
 
 // 三段式字幕的容器：原有文本（可选）/ 已定稿 / 未定稿（open）/ 未定稿尾部（tail）
@@ -116,6 +152,11 @@ function updateButtons() {
   ui.lang.disabled = busy || recording.on || !canUse;
   ui.clear.disabled = busy;
   ui.copy.disabled = busy || !currentText();
+  // 润色：只在可编辑、有文本、且没有请求在跑时可点（录音中文本还在变，润色没有意义）
+  const canPolish = canUse && mode === 'edit' && !busy && !!currentText() && polish.status !== 'requesting';
+  ui.polish.disabled = !canPolish;
+  ui.polishCaret.disabled = busy || mode !== 'edit';
+  ui.polish.title = polishTitleText();
 }
 
 function setBusy(on) {
@@ -263,6 +304,13 @@ function renderHistory() {
     lang.className = 'hist-lang';
     lang.textContent = it.langLabel || it.lang || '未知语言';
     meta.append(time, lang);
+    // 这条记录被润色过：右上角标一个风格小标签（复制的仍是润色后的正文）
+    if (it.polish && it.polish.style) {
+      const tag = document.createElement('span');
+      tag.className = 'hist-tag';
+      tag.textContent = styleName(it.polish.style);
+      meta.append(tag);
+    }
 
     const text = document.createElement('div');
     text.className = 'hist-text';
@@ -379,9 +427,457 @@ function beginTranscript() {
   const fromEdit = mode === 'edit';
   baseText = fromEdit ? ui.editor.value.trimEnd() : '';
   appendToHistoryId = fromEdit ? session.historyId : null;
+  resetPolish(); // 开始新录音：已有的润色预览/撤销点全部作废
   exitEditMode();
   session.historyId = null;
   clearTranscript();
+}
+
+// ---------- 润色 ----------
+
+// 预设只用来当**输入框的占位提示**，不给默认值：用哪个服务、填什么模型由用户自己决定。
+const PRESETS = [
+  { id: 'custom', label: '自定义', base: 'https://…/v1', model: '模型名' },
+  { id: 'openai', label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { id: 'deepseek', label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'doubao', label: '豆包（火山方舟）', base: 'https://ark.cn-beijing.volces.com/api/v3', model: '你的 endpoint id' },
+  { id: 'ollama', label: 'Ollama（本机）', base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+  { id: 'lmstudio', label: 'LM Studio（本机）', base: 'http://127.0.0.1:1234/v1', model: '本地模型名' },
+  { id: 'llamacpp', label: 'llama.cpp（本机）', base: 'http://127.0.0.1:8080/v1', model: '本地模型名' },
+];
+
+let polishStyles = [];
+let settingsCache = null;
+
+// 润色状态机：idle → requesting → done / failed。结果只进预览，采用与否由用户点。
+const polish = { status: 'idle', styleId: '', result: null, error: null, sourceHash: '', undo: null, seq: 0 };
+
+// 32 位 FNV-1a：只用来判断「请求发出时的原文」和「现在编辑框里的」是不是同一段
+function hashText(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+function styleName(id) {
+  const s = polishStyles.find((x) => x.id === id);
+  return s ? s.label : id || '';
+}
+
+function targetText() {
+  const s = settingsCache;
+  if (!s || !s.hasKey || !s.targetHost) return '';
+  return s.isLocal ? `发送到本机服务（${s.targetHost}）` : `发送到 ${s.targetHost}`;
+}
+
+function polishTitleText() {
+  const s = settingsCache;
+  const where = !s || !s.hasKey ? '还没配置 AI 模型' : s.targetHost ? targetText() : '还没填服务地址';
+  return `润色当前文本（${where}）`;
+}
+
+async function loadPolishConfig() {
+  try {
+    polishStyles = (await api.polishStyles()) || [];
+  } catch {
+    polishStyles = [];
+  }
+  await refreshSettings();
+  if (!polish.styleId) {
+    polish.styleId = (settingsCache && settingsCache.style) || (polishStyles[0] && polishStyles[0].id) || 'business';
+  }
+  renderPolishMenu();
+  updateButtons();
+}
+
+/** 重新拉一次设置（含 hasKey / targetHost），润色前后都刷，按钮 tooltip 才不会过期 */
+async function refreshSettings() {
+  try {
+    settingsCache = await api.getSettings();
+  } catch {
+    settingsCache = null;
+  }
+  return settingsCache;
+}
+
+function renderPolishMenu() {
+  ui.polishMenuList.textContent = '';
+  for (const st of polishStyles) {
+    const b = document.createElement('button');
+    b.className = 'menu-item' + (st.id === polish.styleId ? ' active' : '');
+    b.dataset.style = st.id;
+    b.textContent = st.label;
+    ui.polishMenuList.append(b);
+  }
+  const s = settingsCache;
+  if (!s || !s.hasKey) ui.polishMenuNote.textContent = '还没配置 AI 模型的 Key，先去设置里填。';
+  else if (!s.llm || !s.llm.baseURL || !s.llm.model) ui.polishMenuNote.textContent = '还没填服务地址或模型名，先去设置里填。';
+  else ui.polishMenuNote.textContent = `上次用的风格：${styleName(polish.styleId)}`;
+}
+
+function openPolishMenu() {
+  renderPolishMenu();
+  ui.polishMenu.hidden = false;
+}
+
+function closePolishMenu() {
+  ui.polishMenu.hidden = true;
+}
+
+/** 预览区（三种状态都走这里重画） */
+function renderPolish() {
+  ui.polishTarget.textContent = targetText();
+
+  if (polish.status === 'requesting') {
+    ui.polishPane.hidden = false;
+    ui.polishTitle.textContent = `润色中 · ${styleName(polish.styleId)}`;
+    ui.polishBody.className = 'polish-body loading';
+    ui.polishBody.textContent = '正在请求模型，原文暂时不动…';
+    ui.polishGuard.hidden = true;
+    ui.polishApply.hidden = false;
+    ui.polishApply.disabled = true;
+    ui.polishApply.textContent = '采用';
+    ui.polishRetry.hidden = true;
+    return;
+  }
+
+  if (polish.status === 'failed') {
+    const e = polish.error || {};
+    ui.polishPane.hidden = false;
+    ui.polishTitle.textContent = '润色失败（原文未改动）';
+    ui.polishBody.className = 'polish-body error';
+    ui.polishBody.textContent = e.message || '润色失败';
+    if (['E_NO_KEY', 'E_NO_CONFIG', 'E_BAD_URL', 'E_AUTH', 'E_MODEL'].includes(e.code)) {
+      const go = document.createElement('button');
+      go.className = 'inline-action';
+      go.textContent = '去设置…';
+      go.addEventListener('click', () => openSettings(''));
+      ui.polishBody.append(go);
+    }
+    ui.polishGuard.hidden = true;
+    ui.polishApply.hidden = true;
+    ui.polishRetry.hidden = !(e.code === 'E_NETWORK' || e.code === 'E_TIMEOUT');
+    return;
+  }
+
+  if (polish.status === 'done' && polish.result) {
+    const r = polish.result;
+    const g = r.guard || { ok: true, issues: [] };
+    ui.polishPane.hidden = false;
+    ui.polishTitle.textContent = `润色预览 · ${r.styleLabel}`;
+    ui.polishBody.className = 'polish-body';
+    ui.polishBody.textContent = r.text;
+    if (g.ok) {
+      ui.polishGuard.hidden = true;
+    } else {
+      ui.polishGuard.hidden = false;
+      ui.polishGuard.textContent = `${g.issues.map((i) => i.label).join('；')}。默认不建议采用，确认无误再点「仍要采用」。`;
+    }
+    ui.polishApply.hidden = false;
+    ui.polishApply.disabled = false;
+    ui.polishApply.textContent = g.ok ? '采用' : '仍要采用';
+    ui.polishRetry.hidden = true;
+    return;
+  }
+
+  ui.polishPane.hidden = true;
+}
+
+function resetPolish() {
+  polish.status = 'idle';
+  polish.result = null;
+  polish.error = null;
+  polish.sourceHash = '';
+  polish.undo = null;
+  polish.seq += 1;
+  ui.undoPolish.hidden = true;
+  ui.polishPane.hidden = true;
+  ui.polishBody.textContent = '';
+  ui.polishGuard.hidden = true;
+}
+
+async function runPolish(styleId) {
+  closePolishMenu();
+  const sid = styleId || polish.styleId || (polishStyles[0] && polishStyles[0].id) || 'business';
+  polish.styleId = sid;
+  if (mode !== 'edit') {
+    toast('停止录音后才能润色');
+    return;
+  }
+  const text = currentText();
+  if (!text) {
+    toast('没有可润色的文本');
+    return;
+  }
+  if (polish.status === 'requesting') return;
+
+  // 先把当前文本落盘：历史记录里必须是「润色前」的原文
+  if (session.historyId) await syncEdit(session.historyId, text);
+  await refreshSettings(); // 目标域名 / Key 状态都以主进程为准
+
+  polish.result = null;
+  polish.error = null;
+  polish.sourceHash = hashText(text);
+  polish.status = 'requesting';
+  polish.seq += 1;
+  const seq = polish.seq;
+  renderPolish();
+  updateButtons();
+  setStatus(`正在润色 · ${styleName(sid)} · ${text.length} 字…`);
+
+  let res = null;
+  try {
+    res = await api.polishRun({ text, styleId: sid });
+  } catch (err) {
+    res = { ok: false, code: 'E_BAD_RESPONSE', message: String(err && err.message ? err.message : err) };
+  }
+  if (seq !== polish.seq) return; // 期间被取消 / 被新请求取代
+
+  if (res && res.ok) {
+    polish.status = 'done';
+    polish.result = res.result;
+    if (settingsCache) settingsCache.style = sid;
+    renderPolish();
+    const g = res.result.guard || {};
+    setStatus(
+      g.ok === false
+        ? `润色完成 · ${res.result.styleLabel} · 有 ${(g.issues || []).length} 项校验提示，见右侧`
+        : `润色完成 · ${res.result.styleLabel}${res.result.chunks > 1 ? ` · ${res.result.chunks} 段` : ''} · ${(res.result.ms / 1000).toFixed(1)}s`
+    );
+  } else if (res && res.code === 'E_NEED_ACK') {
+    polish.status = 'idle';
+    polish.error = null;
+    polish.result = null;
+    ui.polishPane.hidden = true;
+    openPrivacyModal(sid, res.host);
+    setStatus('润色前需要确认一次：文字会发到 ' + (res.host || '云端服务'));
+  } else {
+    polish.status = 'failed';
+    polish.error = res || { code: 'E_BAD_RESPONSE', message: '润色失败' };
+    renderPolish();
+    setStatus('润色失败（原文未改动）：' + polish.error.message);
+  }
+  updateButtons();
+}
+
+/** 改字 + 带上润色元数据（original 只写第一次，polish 传 null 表示清掉风格标签） */
+async function syncEditMeta(id, text, meta) {
+  if (!id) return;
+  try {
+    await api.historyUpdate(id, text, meta);
+    const it = historyItems.find((x) => x.id === id);
+    if (it) {
+      it.text = text;
+      if (meta && typeof meta.original === 'string' && !it.original) it.original = meta.original;
+      if (meta && meta.polish === null) delete it.polish;
+      else if (meta && meta.polish) it.polish = meta.polish;
+      renderHistory();
+    }
+  } catch (err) {
+    setStatus('历史记录同步失败：' + (err && err.message ? err.message : err));
+  }
+}
+
+async function applyPolishResult() {
+  const r = polish.result;
+  if (!r) return;
+  const before = currentText();
+  if (hashText(before) !== polish.sourceHash) {
+    toast('原文已改动，请重新润色');
+    return;
+  }
+  polish.undo = { text: before, historyId: session.historyId };
+  ui.editor.value = r.text;
+  await syncEditMeta(session.historyId, r.text, {
+    original: before,
+    polish: { style: r.styleId, model: r.model, at: new Date().toISOString() },
+  });
+  polish.result = null;
+  polish.status = 'idle';
+  polish.sourceHash = '';
+  ui.polishPane.hidden = true;
+  ui.undoPolish.hidden = false;
+  updateButtons();
+  setStatus(`已采用润色（${r.styleLabel}）· 不满意可以点「撤销润色」`);
+}
+
+async function discardPolish() {
+  const wasRequesting = polish.status === 'requesting';
+  polish.seq += 1; // 让还在飞的那次请求回来后直接丢弃
+  if (wasRequesting) {
+    try {
+      await api.polishCancel();
+    } catch {
+      /* 已经结束了 */
+    }
+  }
+  polish.status = 'idle';
+  polish.result = null;
+  polish.error = null;
+  polish.sourceHash = '';
+  ui.polishPane.hidden = true;
+  updateButtons();
+  setStatus(wasRequesting ? '已取消润色，原文未改动。' : '已放弃润色，原文未改动。');
+}
+
+async function undoAppliedPolish() {
+  const u = polish.undo;
+  if (!u) return;
+  polish.undo = null;
+  ui.undoPolish.hidden = true;
+  ui.editor.value = u.text;
+  await syncEditMeta(u.historyId, u.text, { polish: null });
+  updateButtons();
+  setStatus('已撤销润色，回到原文。');
+}
+
+// ---------- 设置 / 隐私确认 ----------
+
+function presetOf(id) {
+  return PRESETS.find((p) => p.id === id) || PRESETS[0];
+}
+
+function fillPresetOptions() {
+  ui.setPreset.textContent = '';
+  for (const p of PRESETS) {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = p.label;
+    ui.setPreset.append(o);
+  }
+}
+
+function applyPresetPlaceholders(id) {
+  const p = presetOf(id);
+  ui.setBase.placeholder = p.base;
+  ui.setModel.placeholder = p.model;
+}
+
+function keyStateText(s) {
+  if (!s) return '读不到设置。';
+  if (!s.hasKey) {
+    // 没配 Key 时不去探测系统密钥库（探测本身会碰钥匙串），文案保持中性
+    return '还没配置 Key。Key 会加密保存在本机（系统没有可用密钥库时只在本次运行的内存里），不进历史记录、不进日志。';
+  }
+  const bits = [`已配置 ${s.masked}`];
+  if (s.fromEnv) bits.push('来自环境变量 OFFLINE_ASR_LLM_KEY（这里删不掉）');
+  else if (s.keySource === 'session') bits.push('只在本进程内存里（系统没有可用密钥库）');
+  else if (s.keySource === 'broken') bits.push('本地密文解不开，请重新填一次');
+  else bits.push('已加密保存在本机');
+  return bits.join(' · ');
+}
+
+function usageText(u) {
+  if (!u) return '';
+  return `今日已用 ${u.dayUsed}/${u.perDay} 次，本分钟 ${u.minuteUsed}/${u.perMinute} 次，约 ${u.tokensToday} tokens。`;
+}
+
+async function refreshUsageText() {
+  try {
+    const u = await api.getUsage();
+    if (settingsCache) settingsCache.usage = u;
+    ui.setUsage.textContent = usageText(u);
+  } catch {
+    /* 用量读不到不影响设置 */
+  }
+}
+
+async function openSettings(notice) {
+  fillPresetOptions();
+  let s = null;
+  try {
+    s = await api.getSettings();
+  } catch {
+    s = null;
+  }
+  settingsCache = s;
+  const llm = (s && s.llm) || {};
+  ui.setPreset.value = llm.preset || 'custom';
+  applyPresetPlaceholders(ui.setPreset.value);
+  ui.setBase.value = llm.baseURL || '';
+  ui.setModel.value = llm.model || '';
+  ui.setKey.value = '';
+  ui.setKey.placeholder = s && s.hasKey ? `已保存 ${s.masked}（留空表示不改）` : 'sk-…';
+  ui.setPerMin.value = (s && s.limits && s.limits.perMinute) || 6;
+  ui.setPerDay.value = (s && s.limits && s.limits.perDay) || 100;
+  ui.setKeyState.textContent = keyStateText(s);
+  ui.setTest.textContent = notice || '';
+  ui.setUsage.textContent = usageText(s && s.usage);
+  ui.settingsModal.hidden = false;
+  refreshUsageText();
+  ui.setBase.focus();
+}
+
+async function saveSettingsModal() {
+  try {
+    const typed = ui.setKey.value.trim();
+    if (typed) {
+      const r = await api.setKey(typed);
+      if (!r || !r.ok) throw new Error((r && r.message) || 'Key 保存失败');
+    }
+    settingsCache = await api.saveSettings({
+      llm: { preset: ui.setPreset.value || 'custom', baseURL: ui.setBase.value.trim(), model: ui.setModel.value.trim() },
+      limits: { perMinute: Number(ui.setPerMin.value), perDay: Number(ui.setPerDay.value) },
+    });
+    ui.settingsModal.hidden = true;
+    renderPolishMenu();
+    updateButtons();
+    toast('已保存');
+    setStatus(
+      settingsCache && settingsCache.targetHost
+        ? `润色配置已保存 · ${settingsCache.llm.model} · ${targetText()}`
+        : '润色配置已保存（服务地址或模型名为空，润色仍不可用）'
+    );
+  } catch (err) {
+    ui.setTest.textContent = '保存失败：' + (err && err.message ? err.message : err);
+  }
+}
+
+async function testConnection() {
+  ui.setTest.textContent = '正在测试…';
+  try {
+    // 先把界面上这套配置存下去，测的就是「保存后会用的那套」
+    if (ui.setKey.value.trim()) await api.setKey(ui.setKey.value.trim());
+    settingsCache = await api.saveSettings({
+      llm: { preset: ui.setPreset.value || 'custom', baseURL: ui.setBase.value.trim(), model: ui.setModel.value.trim() },
+    });
+  } catch {
+    /* 存不下去也让测试自己报错 */
+  }
+  let r = null;
+  try {
+    r = await api.testConnection();
+  } catch (err) {
+    r = { ok: false, message: String(err && err.message ? err.message : err) };
+  }
+  ui.setTest.textContent = `${r && r.ok ? '✓' : '✗'} ${(r && r.message) || '测试失败'}${r && r.ms ? `（${r.ms}ms）` : ''}`;
+  ui.setKeyState.textContent = keyStateText(settingsCache);
+  renderPolishMenu();
+  updateButtons();
+}
+
+function openPrivacyModal(styleId, host) {
+  ui.privacyModal.dataset.style = styleId || polish.styleId;
+  ui.privacyHost.textContent = host || (settingsCache && settingsCache.targetHost) || '你配置的服务';
+  ui.privacyAck.checked = false;
+  ui.privacyModal.hidden = false;
+}
+
+async function confirmPrivacy() {
+  const styleId = ui.privacyModal.dataset.style || polish.styleId;
+  if (ui.privacyAck.checked) {
+    try {
+      settingsCache = await api.saveSettings({ privacyAckAt: new Date().toISOString() });
+    } catch {
+      /* 记不下来就下次再问 */
+    }
+  }
+  ui.privacyModal.hidden = true;
+  renderPolishMenu();
+  runPolish(styleId);
 }
 
 // ---------- Worker ----------
@@ -648,6 +1144,7 @@ ui.copy.addEventListener('click', async () => {
 ui.clear.addEventListener('click', () => {
   baseText = '';
   appendToHistoryId = null;
+  resetPolish();
   clearTranscript();
   session.historyId = null;
   exitEditMode();
@@ -656,12 +1153,79 @@ ui.clear.addEventListener('click', () => {
 
 // 编辑框：改字时同步到当前这条历史记录
 ui.editor.addEventListener('input', () => {
+  // 采用润色后用户又手动改字：撤销点作废，避免把用户的编辑滚掉
+  if (polish.undo) {
+    polish.undo = null;
+    ui.undoPolish.hidden = true;
+  }
   updateButtons();
   const id = session.historyId;
   if (!id) return;
   clearTimeout(editTimer);
   editTimer = setTimeout(() => syncEdit(id, currentText()), 400);
 });
+
+// ---------- 润色相关的交互 ----------
+
+ui.polish.addEventListener('click', () => runPolish(polish.styleId));
+
+ui.polishCaret.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  if (ui.polishMenu.hidden) openPolishMenu();
+  else closePolishMenu();
+});
+
+ui.polishMenu.addEventListener('click', (ev) => {
+  const styleBtn = ev.target.closest('button[data-style]');
+  if (styleBtn) {
+    runPolish(styleBtn.dataset.style);
+    return;
+  }
+  const actBtn = ev.target.closest('button[data-act]');
+  if (actBtn && actBtn.dataset.act === 'settings') {
+    closePolishMenu();
+    openSettings('');
+  }
+});
+
+// 点菜单/模态框以外的空白处就收起来
+document.addEventListener('click', (ev) => {
+  if (!ui.polishMenu.hidden && !ev.target.closest('.polish-wrap')) closePolishMenu();
+});
+
+ui.polishApply.addEventListener('click', () => applyPolishResult());
+ui.polishDiscard.addEventListener('click', () => discardPolish());
+ui.polishRetry.addEventListener('click', () => runPolish(polish.styleId));
+ui.undoPolish.addEventListener('click', () => undoAppliedPolish());
+
+ui.setPreset.addEventListener('change', () => applyPresetPlaceholders(ui.setPreset.value));
+ui.setSave.addEventListener('click', () => saveSettingsModal());
+ui.setCancel.addEventListener('click', () => {
+  ui.settingsModal.hidden = true;
+});
+ui.setTestBtn.addEventListener('click', () => testConnection());
+ui.setResetUsage.addEventListener('click', async () => {
+  try {
+    const u = await api.resetUsage();
+    ui.setUsage.textContent = usageText(u);
+    toast('今日计数已清零');
+  } catch (err) {
+    ui.setTest.textContent = '清零失败：' + (err && err.message ? err.message : err);
+  }
+});
+
+ui.privacyOk.addEventListener('click', () => confirmPrivacy());
+ui.privacyCancel.addEventListener('click', () => {
+  ui.privacyModal.hidden = true;
+  setStatus('已取消，原文未改动。');
+});
+
+if (api.onMenu) {
+  api.onMenu((cmd) => {
+    if (cmd === 'polish') runPolish(polish.styleId);
+    else if (cmd === 'settings') openSettings('');
+  });
+}
 
 ui.histlist.addEventListener('click', async (ev) => {
   const btn = ev.target.closest('button[data-act]');
@@ -737,6 +1301,7 @@ async function boot() {
   emptyCaption();
   updateButtons();
   await reloadHistory();
+  await loadPolishConfig();
 
   let info;
   try {
