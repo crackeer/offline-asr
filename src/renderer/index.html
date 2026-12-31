@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <!-- 'wasm-unsafe-eval' 是 Chromium 编译 WebAssembly 所必需的；worker 用同源脚本 -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self'"
+    />
+    <title>离线语音转文字</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        离线语音转文字
+        <span class="tag">本地离线 · tinyasr</span>
+      </div>
+      <div class="engine" id="engine">引擎：启动中…</div>
+    </header>
+
+    <main>
+      <section class="toolbar">
+        <label class="field">
+          <span>语言</span>
+          <select id="lang" disabled></select>
+        </label>
+        <button id="rec" class="primary" disabled>开始录音</button>
+        <span class="divider"></span>
+        <button id="copy" disabled title="复制当前文本到剪贴板">复制</button>
+        <button id="clear" disabled>清空</button>
+      </section>
+
+      <section class="notice" id="notice" hidden></section>
+
+      <div class="split">
+        <section class="panes">
+          <div class="pane-head">
+            <span id="paneLabel">实时字幕</span>
+            <span class="pane-hint" id="paneHint"></span>
+          </div>
+          <div class="caption" id="caption"></div>
+          <textarea
+            id="editor"
+            class="caption editor"
+            spellcheck="false"
+            placeholder="停止录音后，文字会出现在这里，可以直接改。"
+            hidden
+          ></textarea>
+        </section>
+
+        <aside class="history">
+          <div class="pane-head">
+            <span>历史记录</span>
+            <span class="pane-hint" id="histcount"></span>
+          </div>
+          <ul class="history-list" id="histlist"></ul>
+          <div class="history-empty" id="histempty">停止录音后会自动留一条记录，重开应用也不会丢。</div>
+        </aside>
+      </div>
+
+      <section class="statusbar">
+        <span id="status">正在检查模型文件…</span>
+      </section>
+    </main>
+
+    <footer class="bottom">
+      <span class="path" id="modeldir"></span>
+      <button id="opendir" class="link">打开模型目录</button>
+    </footer>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

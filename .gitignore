@@ -1,0 +1,15 @@
+# 依赖与产物
+node_modules/
+dist/
+out/
+
+# 模型文件体积大（单包 30–50MB），不进仓库；用 npm run models 下载到 ./models
+models/
+*.tzf
+*.tpar
+*.onnx
+*.bin.gz
+
+# 本地杂项
+.DS_Store
+*.log

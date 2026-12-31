@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS 麦克风权限的 entitlements。
+  注意：本项目骨架不签名、不公证（见 README「打包」）。这份文件只是给以后真正发布时用的：
+    - com.apple.security.device.audio-input：hardened runtime 下允许采集麦克风
+    - NSMicrophoneUsageDescription 写在 package.json 的 build.mac.extendInfo 里（系统弹窗显示的文案）
+  真发布时的流程：
+    1. 申请 Developer ID 证书，electron-builder 配 CSC_LINK / CSC_KEY_PASSWORD
+    2. 打开 package.json 里的 mac.notarize（或跑 afterSign 脚本走 notarytool）
+    3. 首次运行会弹「xxx 想访问麦克风」，用户必须点允许
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+  </dict>
+</plist>
