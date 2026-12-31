@@ -1,7 +1,7 @@
 {
   "name": "offline-asr-desktop",
   "productName": "离线语音转文字",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "本地离线语音转文字桌面应用（Electron + tinyasr WebAssembly）",
   "main": "src/main/main.js",
   "license": "Apache-2.0",

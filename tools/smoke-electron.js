@@ -320,7 +320,58 @@ app.whenReady().then(async () => {
       `);
       clipboard.readText() === fixed ? ok(`历史记录再复制生效（${histCopy}）`) : bad(`历史记录再复制失败：剪贴板=${json(clipboard.readText().slice(0, 60))}`);
 
-      // 5f) 历史记录能删
+      // 5f) 接着录：编辑框里已有文字时不能被清空，新识别的文本要接在后面
+      const append = await win.webContents.executeJavaScript(`
+        (async () => {
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const before = document.getElementById('editor').value;
+          const bytes = Uint8Array.from(atob(${json(pcmB64)}), (c) => c.charCodeAt(0));
+          const pcm = new Float32Array(bytes.buffer);
+          const half = Math.min(pcm.length, 16000 * 3); // 只喂 3 秒，够出几个词
+
+          await startSession(${json(code)});
+          beginTranscript();               // 真实「开始录音」里也会调它：保留已有文本、只清本次字幕
+          recording.on = true;
+          recording.lang = ${json(code)};
+          recording.langLabel = document.getElementById('lang').selectedOptions[0].textContent;
+
+          let baseShown = null;
+          for (let off = 0; off < half; off += 640) {
+            const ch = pcm.slice(off, Math.min(off + 640, half));
+            worker.postMessage({ type: 'audio', x: ch }, [ch.buffer]);
+            await wait(25);
+            if (baseShown === null && off >= 640 * 25) baseShown = document.getElementById('base').textContent;
+          }
+          await stopRecording();
+          const list = await window.tinyasr.historyList();
+          return {
+            before,
+            baseShown,
+            after: document.getElementById('editor').value,
+            count: list.length,
+            histText: list[0] && list[0].text,
+            histId: list[0] && list[0].id,
+            domCount: document.querySelectorAll('#histlist .hist-item').length,
+            status: document.getElementById('status').textContent,
+          };
+        })()
+      `);
+      append.baseShown && append.baseShown.startsWith(append.before.slice(0, 20))
+        ? ok('录音中：原有文本仍显示在字幕区最上面（#base）')
+        : bad(`录音中没看到原有文本：${json({ before: append.before.slice(0, 30), baseShown: append.baseShown })}`);
+      append.after.startsWith(append.before) && append.after.length > append.before.length
+        ? ok(`停止后：新文本直接拼在已有文本末尾、没有换行（${append.before.length} → ${append.after.length} 字符）`)
+        : bad(`已有文本被破坏：${json({ before: append.before.slice(0, 40), after: append.after.slice(0, 60) })}`);
+      append.after.slice(append.before.length, append.before.length + 1) !== '\n'
+        ? ok('追加处首字符不是换行（直接续写在同一行）')
+        : bad('追加时被插入了换行：' + json(append.after.slice(-40)));
+      append.count === 1 && append.histText === append.after && append.domCount === 1
+        ? ok('接在后面录的内容并进了原历史记录（不多出一条重复记录）')
+        : bad(`历史记录合并失败：${json({ count: append.count, dom: append.domCount, histText: append.histText && append.histText.slice(0, 40) })}`);
+      console.log('  状态栏：' + append.status);
+      await shot(win, '5-appended');
+
+      // 5g) 历史记录能删
       const del = await win.webContents.executeJavaScript(`
         (async () => {
           document.querySelector('#histlist .hist-item button[data-act="delete"]').click();
@@ -336,7 +387,7 @@ app.whenReady().then(async () => {
       del.empty ? ok('删空后历史记录区回到空态') : bad('删空后历史记录区没有回到空态');
       await shot(win, '4-after-delete');
 
-      // 5g) 清空：文本区回到空态，历史记录不受影响（这里历史已经删空，只验文本区）
+      // 5h) 清空：文本区回到空态，历史记录不受影响（这里历史已经删空，只验文本区）
       const cleared = await win.webContents.executeJavaScript(`
         (async () => {
           document.getElementById('clear').click();

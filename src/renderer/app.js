@@ -41,7 +41,9 @@ const ui = {
   toast: $('toast'),
 };
 
-// 三段式字幕的容器：已定稿 / 未定稿（open）/ 未定稿尾部（tail）
+// 三段式字幕的容器：原有文本（可选）/ 已定稿 / 未定稿（open）/ 未定稿尾部（tail）
+const baseEl = document.createElement('span');
+baseEl.id = 'base';
 const frozenEl = document.createElement('span');
 frozenEl.id = 'frozen';
 const openEl = document.createElement('span');
@@ -62,6 +64,11 @@ let hasModel = false;
 
 // 文本有两种形态：录音时是只读的实时字幕（live），停止后是可直接编辑的 textarea（edit）。
 let mode = 'live';
+
+// 开始录音时编辑框里已有的文本：不清空，当成本次的前缀，新识别的词接在它后面。
+let baseText = '';
+// 这段新文本要并进哪条历史记录（从编辑态接着录时 = 原来那条；否则为 null，停止时新建一条）
+let appendToHistoryId = null;
 
 // 当前这段文本对应的历史记录（停止时创建；之后改字会同步改它）
 const session = { historyId: null };
@@ -92,7 +99,7 @@ function toast(text) {
 function currentText() {
   if (mode === 'edit') return ui.editor.value.trim();
   // 空态那行提示语不是文本
-  if (!transcript.words.length && !transcript.open.length && !transcript.tail.length) return '';
+  if (!baseText && !transcript.words.length && !transcript.open.length && !transcript.tail.length) return '';
   return ui.caption.textContent.trim();
 }
 
@@ -170,7 +177,12 @@ ui.caption.addEventListener('scroll', () => {
 function ensureThreeParts() {
   const empty = $('empty');
   if (empty) empty.remove();
-  if (!ui.caption.contains(frozenEl)) ui.caption.append(frozenEl, openEl, tailEl);
+  if (!ui.caption.contains(frozenEl)) ui.caption.append(baseEl, frozenEl, openEl, tailEl);
+}
+
+// 继续录音时，原有文本显示在最上面（灰色），新识别的词**直接接在它末尾**（不插换行 / 空格）
+function renderBase() {
+  baseEl.textContent = baseText;
 }
 
 function emptyCaption() {
@@ -184,11 +196,12 @@ function emptyCaption() {
 
 function paint() {
   if (mode === 'edit') return; // 可编辑态由 textarea 自己管，不再重画字幕
-  if (!transcript.words.length && !transcript.open.length && !transcript.tail.length) {
+  if (!baseText && !transcript.words.length && !transcript.open.length && !transcript.tail.length) {
     emptyCaption();
     return;
   }
   ensureThreeParts();
+  renderBase();
   renderFrozen(false);
   renderLive();
   if (follow) ui.caption.scrollTop = ui.caption.scrollHeight;
@@ -321,24 +334,54 @@ async function copyToClipboard(text, okText) {
 
 // 停止录音后的收尾：进可编辑态 + 留一条历史记录
 async function finishSession() {
-  const text = currentText(); // 还是 live 模式，取的是刚收尾完的字幕
+  const text = currentText(); // 可能是「原有文本 + 换行 + 这次新识别的文本」
+  const hasNew = transcript.words.length > 0 || transcript.open.length > 0 || transcript.tail.length > 0;
+  const lang = recording.lang || langNow().code;
+  const langLabel = recording.langLabel || langNow().label;
+  const continueId = appendToHistoryId;
+  baseText = ''; // 已经并进 text 了
+  appendToHistoryId = null;
+
   if (!text) {
     exitEditMode();
     setStatus('已停止 · 这次没有识别出文字。');
     return;
   }
-  const lang = recording.lang || langNow().code;
-  const langLabel = recording.langLabel || langNow().label;
+
   enterEditMode(text);
+
+  if (!hasNew) {
+    // 一句都没识别出来：原文原样保留，历史记录也不动
+    session.historyId = continueId;
+    setStatus('已停止 · 这次没有新的文字，原有文本保持不变。');
+    return;
+  }
+
   try {
-    const item = await api.historyAdd({ at: new Date().toISOString(), lang, langLabel, text });
+    // 接着原有文本录的：并进原来那条记录，避免历史里出现两条重复内容
+    let item = continueId ? await api.historyUpdate(continueId, text) : null;
+    if (!item) item = await api.historyAdd({ at: new Date().toISOString(), lang, langLabel, text });
     session.historyId = item && item.id ? item.id : null;
     await reloadHistory();
   } catch (err) {
     setStatus('已停止 · 文本可编辑（历史记录写入失败：' + (err && err.message ? err.message : err) + '）');
     return;
   }
-  setStatus(`已停止 · ${langLabel || lang} · 文本可直接编辑，点「复制」带走。`);
+  setStatus(
+    continueId
+      ? `已停止 · ${langLabel || lang} · 新内容已接在原有文本后面，点「复制」带走。`
+      : `已停止 · ${langLabel || lang} · 文本可直接编辑，点「复制」带走。`
+  );
+}
+
+// 开始一段新的识别。编辑框里已有的文本**不清空**：记成前缀，新识别的词接在它后面（换行分隔）。
+function beginTranscript() {
+  const fromEdit = mode === 'edit';
+  baseText = fromEdit ? ui.editor.value.trimEnd() : '';
+  appendToHistoryId = fromEdit ? session.historyId : null;
+  exitEditMode();
+  session.historyId = null;
+  clearTranscript();
 }
 
 // ---------- Worker ----------
@@ -527,10 +570,8 @@ async function startRecording() {
 
     await startSession(lang);
 
-    // 新的一段从空白开始：上一段已经进了历史记录（编辑过的改动也同步过了）
-    exitEditMode();
-    session.historyId = null;
-    clearTranscript();
+    // 新的一段从空白开始，但编辑框里已有文字时会保留下来接在后面（见 beginTranscript）
+    beginTranscript();
 
     recording.on = true;
     recording.ctx = ctx;
@@ -605,6 +646,8 @@ ui.copy.addEventListener('click', async () => {
 });
 
 ui.clear.addEventListener('click', () => {
+  baseText = '';
+  appendToHistoryId = null;
   clearTranscript();
   session.historyId = null;
   exitEditMode();

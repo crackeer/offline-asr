@@ -323,7 +323,11 @@ button.recording {
   font-size: 14px;
 }
 
-/* 三段式：已定稿 / 未定稿-open / 未定稿-tail */
+/* 三段式：原有文本 / 已定稿 / 未定稿-open / 未定稿-tail */
+#base {
+  color: var(--muted); /* 继续录音时保留的原有文本，淡一点，和新识别的内容区分 */
+}
+
 #frozen {
   color: var(--text);
 }

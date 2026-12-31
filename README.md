@@ -6,6 +6,7 @@
   内部包名是 `offline-asr-desktop`，`appId` 仍是 `dev.tinyasr.desktop`（换掉会让老用户的权限 / 用户数据目录失效）。
 - **语音转文字**：麦克风 → 16k 单声道 → tinyasr wasm → 实时字幕，全程离线，音频不上传。
 - **转写结果可编辑**：停止录音后，只读字幕切成可编辑文本框，改完的字会被「复制」带走，也会同步进历史记录。
+- **接着录不清空**：编辑框里已经有文字时点「开始录音」，原有文本会保留，新识别的内容**直接拼在它末尾**（不插换行、不覆盖）。
 - **一键复制**：工具栏「复制」把当前文本写进系统剪贴板，并弹出「已复制 N 个字符」的提示。
 - **历史记录**：每次会话结束自动留一条（时间 / 语言 / 文本），可查看、可再复制、可删除；写在用户数据目录，重开应用还在。
 - 纯 CPU，不需要 GPU。
@@ -105,7 +106,8 @@ node tools/fetch-models.mjs ja    # 想加别的语言包（然后在 app.js 的
 npm run verify:wasm  [音频]   # Node 里直接跑 wasm：加载、模型、session、实时出词、轮换
 npm run verify:worker [音频]  # Node 里跑真正的 Worker（shim 掉浏览器全局）
 npm run smoke        [音频]   # 真的开 Electron 窗口，检查协议头 / 标题 / 语言 / 实时出词 /
-                              # 停止后可编辑 / 复制进剪贴板 / 历史记录落盘 / 改字同步 / 再复制 / 删除 / 轮换 / 缺模型提示
+                              # 停止后可编辑 / 复制进剪贴板 / 历史记录落盘 / 改字同步 / 再复制 /
+                              # 接着录不清空（新文本接在后面 + 并进原记录）/ 删除 / 轮换 / 缺模型提示
 ```
 
 另外有一个「缺模型」模式：把模型目录指到空目录再跑 smoke，界面必须点名缺哪个包。
@@ -131,16 +133,17 @@ TINYASR_EXPECT_MISSING=1 TINYASR_MODEL_DIR=/tmp/empty-models npm run smoke
 | 中文实时出词（wasm） | ✅ | 22 个事件 / 30 个 commit 词：`大家好，这里是离线语音转文字的测试，这段文字应该会被正确识别出来。` |
 | `verify:worker` | ✅ | init / load / 换模型 / start / audio / stop / rotate 全过；英文出词 15 个：`Hello, this is a test of the offline speech recognition engine running on this computer.` |
 | 多线程 | ✅ | 界面显示「tinyasr v10 · 4 线程」，`crossOriginIsolated=true` |
-| `smoke` | ✅ 28 通过 / 0 失败 | 见下一节逐项 |
+| `smoke` | ✅ 31 通过 / 0 失败 | 见 §3.1 表格下方逐项 |
 | 缺模型模式 `smoke` | ✅ 11 通过 / 0 失败 | 点名 `zh.tzf` / `en-ru-uk.tzf` / `silero_vad.onnx`，给 `npm run models`，语言下拉为空，复制按钮变灰 |
 | 窗口标题 | ✅ | `离线语音转文字`（`document.title` 与 `BrowserWindow.getTitle()` 一致） |
 | macOS 应用名 | ✅ | `Info.plist` 的 `CFBundleName` / `CFBundleDisplayName` = `离线语音转文字`，`CFBundleIdentifier` = `dev.tinyasr.desktop`；`lsappinfo` 注册名也是「离线语音转文字」 |
-| 打包（dmg + zip, arm64） | ✅ | `离线语音转文字-0.2.0-arm64.dmg` / `-mac.zip`，挂载后直接跑 |
+| 打包（dmg + zip, arm64） | ✅ | `离线语音转文字-0.2.1-arm64.dmg` / `-mac.zip`，挂载后直接跑 |
 | 打包后启动 | ✅ | 挂载 dmg 启动：标题正确、引擎 4 线程、模型取自 `Contents/Resources/models` |
 | 停止后可编辑 | ✅ | 停止后 `#caption` 隐藏、`#editor` 显示且 `readOnly=false`，文本 = 30 词结果 |
 | 一键复制 | ✅ | 点「复制」后 `pbpaste`（系统剪贴板）与编辑框内容一致，提示「已复制 34 个字符」 |
 | 历史记录（打包后） | ✅ | 面板 1 条 + `~/Library/Application Support/离线语音转文字/history.json` 落盘，带时间 / 语言 / 文本 |
 | 改字同步 | ✅ | 编辑框改成带「【人工修正】」的文本后，`historyList()`、面板、磁盘三处都变 |
+| 接着录不清空 | ✅ | 编辑框 94 字符 → 再录 3 秒 → 153 字符，新文本直接拼在末尾（无换行）；录音中 `#base` 仍显示原文；历史记录仍是同一条（没有重复） |
 | 重启后仍在 | ✅ | 退出应用重新打开：面板与 `history.json` 里仍是改完的那条（`2026-12-31 09:28 · 简体中文`） |
 | 历史记录再复制 / 删除 | ✅ | 面板「复制」写进剪贴板；「删除」后面板清空、`history.json` 变 `[]`、回到空态 |
 | **麦克风采集** | ❌ 未验证 | 见 §6.4：本机 Chromium 枚举不到任何 `audioinput`，`getUserMedia` 报 `Requested device not found` |
@@ -289,8 +292,16 @@ wasm 里线程不是 `tinyasr_set_threads`（那是 std 线程），而是 `tiny
 | `edit` | `#editor`（`<textarea>`） | 停止录音后把字幕的整体文本灌进去，自动聚焦，直接改 |
 
 - 停止录音时先等 Worker 的 `stopped` 消息（`finish` 产生的事件排在它前面），保证 `replace` 出来的最终文本不会丢，再切到 `edit`；
-- 一句都没识别出来时不进编辑态，也不留空的历史记录；
+- 一句都没识别出来时不进编辑态，也不留空的历史记录（如果这次是接着原有文本录的，原有文本原样保留、历史记录不动）；
 - 「清空」把文本区和编辑态一起重置到空态，但**不动历史记录**（历史记录有自己独立的删除入口）。
+
+**接着录：不清空已有文本**（`beginTranscript()`）：
+
+- 点「开始录音」时，如果当前处于 `edit` 态且编辑框里有文字，先把这段文字记成 `baseText`（去尾部空白），只把本次会话的 `transcript` 归零；
+- 录音过程中，这段原有文本显示在字幕区最上面（`#base`，灰色），新识别的词直接接在它末尾，所以边录边能看到「上文 + 新内容」；
+- 停止后合并成 `原有文本 + 新文本`：**直接拼接，不插换行也不插空格**（按需求），原有内容与内部格式原样保留；
+- 这条合并后的文本会**并进原来那条历史记录**（`history:update`），不会在历史里多出一条内容重复的记录；只有从空文本开始录才会 `history:add` 新建一条；
+- 如果这次一句都没识别出来，编辑框内容与历史记录都保持原样。
 
 **一键复制**走主进程的 `clipboard.writeText`（IPC `clipboard:write`）：渲染进程在 `sandbox: true` + `app://` 下用 `navigator.clipboard` 不保证可用，
 Electron 的 `clipboard` 模块在任何环境都写得到系统剪贴板。复制成功后弹「已复制 N 个字符」的提示，状态栏同时写「已复制到剪贴板。」。
@@ -325,7 +336,7 @@ npm run dist:linux   # Linux AppImage
 
 配置在 `package.json` 的 `build` 里，要点：
 
-- `appId` 固定 `dev.tinyasr.desktop`；`productName` 是「离线语音转文字」，所以产物是 `离线语音转文字-0.2.0-arm64.dmg` / `-mac.zip`，
+- `appId` 固定 `dev.tinyasr.desktop`；`productName` 是「离线语音转文字」，所以产物是 `离线语音转文字-0.2.1-arm64.dmg` / `-mac.zip`，
   装出来的 app 是 `离线语音转文字.app`，macOS 菜单栏左上角显示的就是这个名字；
 - `extraResources` 把 `resources/wasm` 拷到 `Resources/wasm`、把 `models` 拷到 `Resources/models`（主进程按 `process.resourcesPath` 找）；
 - 所以 dmg 约 170MB：模型跟着安装包走，装完即用；仓库里那份 `models/` 仍然不进 Git（§2.2）；
@@ -380,8 +391,8 @@ npm run smoke                        -- /tmp/en_speech.wav
 TINYASR_EXPECT_MISSING=1 TINYASR_MODEL_DIR=/tmp/empty-models npm run smoke
 
 npm run dist:mac
-hdiutil attach "dist/离线语音转文字-0.2.0-arm64.dmg" -nobrowse
-open "/Volumes/离线语音转文字 0.2.0-arm64/离线语音转文字.app"
+hdiutil attach "dist/离线语音转文字-0.2.1-arm64.dmg" -nobrowse
+open "/Volumes/离线语音转文字 0.2.1-arm64/离线语音转文字.app"
 ```
 
 > 打包后的验证用的是「启动应用 + CDP（`--remote-debugging-port`）驱动页面」的方式：
