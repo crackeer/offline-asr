@@ -6,7 +6,7 @@
 //   4) 语言选项只有 简体 / 繁体 / English，默认简体中文
 //   5) 把 wav 按 40ms 一包灌给 Worker，停止录音后：文本可编辑、复制进剪贴板、历史记录落盘
 //   6) 改字后历史记录同步、历史记录能再复制和删除
-//   7) 润色：本地假 OpenAI 服务跑通「预览 → 采用 → 撤销」，以及变长 / 丢数字 / 401 / 空返回 / 拒答 / 网络 / 限额
+//   7) 润色：本地假 OpenAI 服务跑通「润色中 → 采用 → 撤销」，以及整理档 / 变长 / 丢数字 / 401 / 空返回 / 拒答 / 网络 / 限额
 //   8) 会话轮换、缺模型提示
 // 用法：
 //   npx electron tools/smoke-electron.js [音频文件]
@@ -745,7 +745,102 @@ app.whenReady().then(async () => {
         const usage2 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.resetUsage()))()`));
         usage2.minuteUsed === 0 && usage2.dayUsed === 0 ? ok('「清零今日计数」生效') : bad(`清零没生效：${json(usage2)}`);
 
-        // 6n) 日志只记元信息：不能有正文，也不能有 Key
+        // 6n) 「整理」档：允许重排 + 列表化，事实必须不变
+        await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-tidy' }, limits: { perMinute: 20, perDay: 100 } })`);
+        const menuCount = await evalPage(`document.querySelectorAll('#polishMenuList .menu-item').length`);
+        menuCount === 4 ? ok('「润色 ▾」里有 4 档风格（商务 / 俏皮 / 温和 / 整理）') : bad('菜单里的风格数不对：' + menuCount);
+        // 前面切块用例把 session.historyId 置空了，这里重新造一条，才能验证「并进同一条记录 + 风格标签」
+        await evalPage(`
+          (async () => {
+            enterEditMode(${json(P)});
+            const item = await window.tinyasr.historyAdd({ at: new Date().toISOString(), lang: 'zh-Hans', langLabel: '简体中文', text: ${json(P)} });
+            session.historyId = item.id;
+            await reloadHistory();
+            updateButtons();
+          })()
+        `);
+        const td = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polishCaret').click();
+            await wait(150);
+            const item = [...document.querySelectorAll('#polishMenuList .menu-item')].find((b) => b.dataset.style === 'tidy');
+            const label = item ? item.textContent : '';
+            if (item) item.click();
+            for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(200);
+            return JSON.stringify({
+              label,
+              status: polish.status,
+              title: document.getElementById('polishTitle').textContent,
+              preview: document.getElementById('polishBody').textContent,
+              guardHidden: document.getElementById('polishGuard').hidden,
+              applyText: document.getElementById('polishApply').textContent,
+              editor: document.getElementById('editor').value,
+            });
+          })()
+        `));
+        td.label === '整理' ? ok('菜单里有「整理」这一档') : bad('没找到「整理」菜单项：' + json(td.label));
+        td.status === 'done' && td.guardHidden === true
+          ? ok('整理档：重排 + 列表化但事实一致 → 不报警')
+          : bad(`整理档误报了：${json(td)}`);
+        /^- /.test(td.preview) ? ok(`整理结果用列表体现层次（${td.preview.split('\n').length} 条）`) : bad('整理结果没有列表：' + json(td.preview));
+        td.editor === P ? ok('整理预览阶段原文不动') : bad('整理预览阶段原文被改了');
+
+        const ta = JSON.parse(await evalPage(`
+          (async () => {
+            document.getElementById('polishApply').click();
+            await new Promise((r) => setTimeout(r, 800));
+            const list = await window.tinyasr.historyList();
+            const tag = document.querySelector('#histlist .hist-tag');
+            return JSON.stringify({
+              editor: document.getElementById('editor').value,
+              style: list[0].polish && list[0].polish.style,
+              tag: tag ? tag.textContent : '',
+              histText: list[0].text,
+            });
+          })()
+        `));
+        ta.editor === td.preview ? ok('整理结果采用后替换编辑框') : bad('采用整理结果没写回编辑框');
+        ta.style === 'tidy' && ta.tag === '整理' ? ok('历史记录里标成「整理」') : bad(`历史标签不对：${json({ style: ta.style, tag: ta.tag })}`);
+        ta.histText === td.preview ? ok('整理结果并进了同一条历史记录') : bad('历史记录没同步整理结果');
+
+        const tu = JSON.parse(await evalPage(`
+          (async () => {
+            document.getElementById('undoPolish').click();
+            await new Promise((r) => setTimeout(r, 800));
+            const list = await window.tinyasr.historyList();
+            return JSON.stringify({ editor: document.getElementById('editor').value, histText: list[0].text });
+          })()
+        `));
+        tu.editor === P && tu.histText === P ? ok('整理结果也能一键撤销回原文') : bad(`整理撤销没生效：${json(tu)}`);
+
+        // 整理档同样要拦住「凭空多出的事实」
+        await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-extra-fact' } })`);
+        const tf = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polish').click();
+            for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(200);
+            const out = {
+              status: polish.status,
+              code: polish.result && polish.result.guard && polish.result.guard.code,
+              guardText: document.getElementById('polishGuard').textContent,
+              applyText: document.getElementById('polishApply').textContent,
+              editor: document.getElementById('editor').value,
+            };
+            document.getElementById('polishDiscard').click();
+            await wait(200);
+            return JSON.stringify(out);
+          })()
+        `));
+        tf.code === 'E_GUARD_FACT' && tf.applyText === '仍要采用'
+          ? ok('整理档凭空多出数字 → 报警并要求二次确认')
+          : bad(`整理档没拦住新事实：${json(tf)}`);
+        tf.editor === P ? ok('整理档报警时原文不动') : bad('整理档报警时原文被改了');
+
+        // 6o) 日志只记元信息：不能有正文，也不能有 Key
         const usageRaw = fs.readFileSync(path.join(userData, 'usage.json'), 'utf8');
         const logRaw = fs.readFileSync(path.join(userData, 'polish-log.jsonl'), 'utf8');
         !logRaw.includes(P.slice(0, 8)) && !usageRaw.includes(P.slice(0, 8))

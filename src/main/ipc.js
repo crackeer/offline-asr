@@ -124,7 +124,7 @@ async function runPolish(input) {
       return fail('E_REFUSAL', '模型拒绝处理这段文本，原文未改动');
     }
 
-    const guard = polish.validate(text, joined);
+    const guard = polish.validate(text, joined, styleId);
     const ms = Date.now() - t0;
 
     await settings.recordUsage({ charsIn: text.length, charsOut: joined.length, tokens });

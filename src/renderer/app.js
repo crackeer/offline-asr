@@ -467,6 +467,12 @@ function styleName(id) {
   return s ? s.label : id || '';
 }
 
+/** 「整理」档动的是结构，弹窗和状态栏就别再说「润色」 */
+function verbOf(id) {
+  const s = polishStyles.find((x) => x.id === id);
+  return s && s.restructure ? '整理' : '润色';
+}
+
 function targetText() {
   const s = settingsCache;
   if (!s || !s.hasKey || !s.targetHost) return '';
@@ -533,7 +539,7 @@ function renderPolish() {
 
   if (polish.status === 'requesting') {
     ui.polishModal.hidden = false;
-    ui.polishTitle.textContent = `润色中 · ${styleName(polish.styleId)}`;
+    ui.polishTitle.textContent = `${verbOf(polish.styleId)}中 · ${styleName(polish.styleId)}`;
     ui.polishBody.className = 'polish-body loading';
     ui.polishBody.textContent = '正在请求模型，原文暂时不动，可以取消…';
     ui.polishGuard.hidden = true;
@@ -547,7 +553,7 @@ function renderPolish() {
   if (polish.status === 'failed') {
     const e = polish.error || {};
     ui.polishModal.hidden = false;
-    ui.polishTitle.textContent = '润色失败（原文未改动）';
+    ui.polishTitle.textContent = `${verbOf(polish.styleId)}失败（原文未改动）`;
     ui.polishBody.className = 'polish-body error';
     ui.polishBody.textContent = e.message || '润色失败';
     if (['E_NO_KEY', 'E_NO_CONFIG', 'E_BAD_URL', 'E_AUTH', 'E_MODEL'].includes(e.code)) {
@@ -568,7 +574,7 @@ function renderPolish() {
     const r = polish.result;
     const g = r.guard || { ok: true, issues: [] };
     ui.polishModal.hidden = false;
-    ui.polishTitle.textContent = `润色结果 · ${r.styleLabel}`;
+    ui.polishTitle.textContent = `${verbOf(r.styleId)}结果 · ${r.styleLabel}`;
     ui.polishBody.className = 'polish-body';
     ui.polishBody.textContent = r.text;
     if (g.ok) {
@@ -646,8 +652,8 @@ async function runPolish(styleId) {
     const g = res.result.guard || {};
     setStatus(
       g.ok === false
-        ? `润色完成 · ${res.result.styleLabel} · 有 ${(g.issues || []).length} 项校验提示，见弹窗`
-        : `润色完成 · ${res.result.styleLabel}${res.result.chunks > 1 ? ` · ${res.result.chunks} 段` : ''} · ${(res.result.ms / 1000).toFixed(1)}s`
+        ? `${verbOf(res.result.styleId)}完成 · ${res.result.styleLabel} · 有 ${(g.issues || []).length} 项校验提示，见弹窗`
+        : `${verbOf(res.result.styleId)}完成 · ${res.result.styleLabel}${res.result.chunks > 1 ? ` · ${res.result.chunks} 段` : ''} · ${(res.result.ms / 1000).toFixed(1)}s`
     );
   } else if (res && res.code === 'E_NEED_ACK') {
     polish.status = 'idle';

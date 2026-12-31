@@ -40,11 +40,13 @@ function truthy(v, label) {
 
 // ---------- 风格 ----------
 
-check('内置 3 档风格（商务 / 俏皮 / 温和），字段齐全', () => {
+check('内置 4 档风格（商务 / 俏皮 / 温和 / 整理），字段齐全', () => {
   const list = styles.list();
-  eq(list.map((s) => s.id), ['business', 'playful', 'gentle']);
-  eq(list.map((s) => s.label), ['商务', '俏皮', '温和']);
+  eq(list.map((s) => s.id), ['business', 'playful', 'gentle', 'tidy']);
+  eq(list.map((s) => s.label), ['商务', '俏皮', '温和', '整理']);
   for (const s of list) truthy(typeof s.temperature === 'number' && s.temperature > 0, `${s.id} 缺 temperature`);
+  // 「整理」允许重排，其余三档不允许
+  eq(styles.STYLES.filter((s) => s.restructure).map((s) => s.id), ['tidy']);
 });
 
 check('未知风格 id 退回第一档（不把乱填的 id 发出去）', () => {
@@ -71,6 +73,19 @@ check('提示词带硬约束 + 风格 instruction + <<< >>> 包裹原文', () =>
 check('语言标签按中英文自动切换', () => {
   truthy(polish.langLabel('今天天气不错').includes('中文'));
   truthy(polish.langLabel('hello world this is a test').includes('English'));
+});
+
+check('「整理」用单独一套 system prompt（允许重排，不再要求结构不变）', () => {
+  const biz = polish.buildMessages('一段话。', 'business');
+  const tidy = polish.buildMessages('一段话。', 'tidy');
+  eq(biz[0].content, polish.SYSTEM_PROMPT);
+  eq(tidy[0].content, polish.SYSTEM_PROMPT_TIDY);
+  truthy(tidy[0].content.includes('调整顺序') && tidy[0].content.includes('合并重复'), '整理提示词缺重排说明');
+  truthy(!tidy[0].content.includes('结构尽量不变'), '整理档不该再要求结构不变');
+  truthy(biz[0].content.includes('结构尽量不变'), '商务档应保留结构不变');
+  truthy(tidy[1].content.includes('待整理文本：'), '整理档 user 文案不对');
+  truthy(biz[1].content.includes('待润色文本：'), '润色档 user 文案不对');
+  truthy(tidy[1].content.includes(`<<<\n一段话。\n>>>`), '原文没被 <<< >>> 包住');
 });
 
 // ---------- 切块 ----------
@@ -202,6 +217,31 @@ check('列表项变少：报事实异常', () => {
 check('纯文本差异不乱报（空行 / 空格抖动）', () => {
   const r = polish.validate('你好 我是 测试。', '你好，我是测试。');
   eq(r.ok, true, '误报了：' + JSON.stringify(r.issues));
+});
+
+check('「整理」允许重排：顺序 / 结构变了但事实一致 → 不报警', () => {
+  const inText = '明天三点开会。预算要砍掉 35%。会议在 2026-12-31 上午。';
+  const out = '2026-12-31 上午开会，三点开始。\n\n- 预算要砍掉 35%';
+  const r = polish.validate(inText, out, 'tidy');
+  eq(r.ok, true, '整理档误报了：' + JSON.stringify(r.issues));
+});
+
+check('长度阈值按档分开：1.4× 在「整理」档通过、在商务档报警', () => {
+  const t = '今天天气不错我们出去走走吧顺便买点东西回来';
+  const out = `${t}已经按主题分组。`;
+  const tidy = polish.validate(t, out, 'tidy');
+  eq(tidy.ok, true, '整理档不该报长度：' + JSON.stringify(tidy.issues));
+  const biz = polish.validate(t, out, 'business');
+  eq(biz.code, 'E_GUARD_LENGTH');
+});
+
+check('「整理」档事实与语言校验照旧保留', () => {
+  const lost = polish.validate('预算要砍掉 35%。', '预算要砍掉。', 'tidy');
+  eq(lost.code, 'E_GUARD_FACT');
+  const extra = polish.validate('预算要砍掉一些。', '预算要砍掉 20%。', 'tidy');
+  eq(extra.code, 'E_GUARD_FACT');
+  const lang = polish.validate('今天天气不错我们出去走走吧', 'The weather is nice today, let us go out for a walk.', 'tidy');
+  truthy(lang.issues.some((i) => i.type === 'lang'), '没报语言不一致');
 });
 
 // ---------- 拒答 / token ----------

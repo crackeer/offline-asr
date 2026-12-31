@@ -5,6 +5,8 @@
 //   stub-empty        返回空内容
 //   stub-long         返回 1.8× 长度的内容（触发长度校验）
 //   stub-drop-number  把数字全删掉（触发事实校验）
+//   stub-tidy         整理档：重排 + 列表化，事实不变
+//   stub-extra-fact   凭空多送一个数字（验证事实校验）
 //   stub-refusal      模型拒答
 //   stub-bad          返回结构不符的 JSON（没有 choices）
 //   stub-badjson      返回一段不是 JSON 的文本
@@ -40,6 +42,16 @@ function reply(model, text) {
       return { status: 200, content: `${text}${text}` };
     case 'stub-drop-number':
       return { status: 200, content: text.replace(/\d/g, '') };
+    case 'stub-tidy': {
+      // 模拟「整理」：重排 + 列表化，事实一个不差（用来验证整理档不会误报）
+      const items = String(text).split(/[。！？!?；;]/).map((x) => x.trim()).filter(Boolean);
+      const parts = items.length > 1 ? items : String(text).split(/[，,]/).map((x) => x.trim()).filter(Boolean);
+      const lines = parts.map((x) => x.replace(/[。！？!?；;，,]+$/, '')).filter(Boolean).reverse();
+      return { status: 200, content: lines.map((x) => `- ${x}。`).join('\n') };
+    }
+    case 'stub-extra-fact':
+      // 凭空多出一个数字：任何一档都该报警
+      return { status: 200, content: `${normalize(text)}\n\n另外预算还要再砍 20%。` };
     case 'stub-refusal':
       return { status: 200, content: '作为一个 AI 语言模型，我无法协助完成这个请求。' };
     case 'stub-bad':

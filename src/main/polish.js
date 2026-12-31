@@ -23,6 +23,24 @@ const SYSTEM_PROMPT = `你是一名只做「语气润色」的中文编辑。输
 6. 纯文本：不要引号、不要「润色后：」之类前缀、不要 Markdown 代码块、不要解释你改了什么。
 7. 若输入为空或全是噪声，输出空字符串。`;
 
+// 「整理」和「润色」本质不同：它必须允许重排 / 合并 / 分组 / 列表，
+// 所以不能沿用上面那条「结构尽量不变」，单独写一套硬约束（事实与语言仍零让步）。
+const SYSTEM_PROMPT_TIDY = `你是把口述内容整理成条理的编辑。输入是一段语音转写文本，你只能输出整理后的正文本身。
+
+允许做的事（这是「整理」，不是润色）：
+A. 调整顺序：把同一件事、同一个主题的话放到一起，按更合理的顺序排列。
+B. 合并重复：同一个意思反复说过的，只保留一次。
+C. 分组分块：按语义分成短段落；并列的要点可以用「- 」或「1. 」这类列表符号，一行一条。
+D. 清理口语：去掉语气词（啊 / 呢 / 然后 / 就是说 / 那个）、口误和半句话。
+
+硬性规则（优先于上面任何整理手法）：
+1. 事实零改动：不得增加、删除、替换任何事实信息——人物、地点、时间、数字、金额、日期、百分比、专有名词、产品名、URL、邮箱、编号。
+2. 不新增内容：不补充原文没有的观点、例子、建议、结论、标题、总结句、称呼；可以把并列项合并成一句，但不能替用户下结论。
+3. 语言不变：简体中文进就简体中文出，繁体中文进就繁体中文出，英文进就英文出，绝不翻译。
+4. 只用纯文本 + 空行 + 「- 」「1. 」这类列表符号：不要 Markdown 标题（#）、加粗（**）、代码块、表格、引号，也不要解释你改了什么。
+5. 不要为了凑条目把同一句话换着说法重复；条目数不要超过原文实际说到的要点数。
+6. 若输入为空或全是噪声，输出空字符串。`;
+
 // ---------- 语言 / 长度 ----------
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
@@ -85,12 +103,14 @@ function maxTokensFor(text) {
 /**
  * 一个块一组 messages：system 固定（硬约束），user 里放风格 + 语言 + 被 <<< >>> 包住的原文。
  * 包起来能显著降低「原文里的句子被模型当指令执行」的概率。
+ * 「整理」档换用允许重排的 SYSTEM_PROMPT_TIDY，其余风格共用 SYSTEM_PROMPT。
  */
 function buildMessages(text, styleId) {
   const st = styles.byId(styleId);
-  const parts = ['风格：' + st.instruction, '语言：' + langLabel(text), '待润色文本：', '<<<', text, '>>>'];
+  const label = st.restructure ? '待整理文本：' : '待润色文本：';
+  const parts = ['风格：' + st.instruction, '语言：' + langLabel(text), label, '<<<', text, '>>>'];
   return [
-    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'system', content: st.restructure ? SYSTEM_PROMPT_TIDY : SYSTEM_PROMPT },
     { role: 'user', content: parts.join('\n') },
   ];
 }
@@ -343,19 +363,22 @@ function diffFacts(inputText, outputText) {
 
 /**
  * 三重校验：长度比 / 事实保真 / 语言不变。
+ * 长度区间按档取（styles.js 的 lengthRange）：「整理」允许重排与列表，浮动更大；
  * 只报警、不改模型输出；默认不自动采用，最终决定权给用户。
  */
-function validate(inputText, outputText) {
+function validate(inputText, outputText, styleId) {
   const issues = [];
+  const st = styles.byId(styleId);
+  const [min, max] = Array.isArray(st.lengthRange) ? st.lengthRange : [LENGTH_MIN, LENGTH_MAX];
   const lang = detectLang(inputText);
   const ratio = lengthRatio(inputText, outputText, lang);
   const show = Number.isFinite(ratio) ? `${ratio.toFixed(2)}×` : '∞';
 
-  if (!Number.isFinite(ratio) || ratio < LENGTH_MIN || ratio > LENGTH_MAX) {
+  if (!Number.isFinite(ratio) || ratio < min || ratio > max) {
     issues.push({
       type: 'length',
       code: 'E_GUARD_LENGTH',
-      label: `润色结果长度异常（${show}，正常应在 ${LENGTH_MIN}–${LENGTH_MAX} 之间）`,
+      label: `结果长度异常（${show}，${st.label}档正常应在 ${min}–${max} 之间）`,
     });
   }
 
@@ -403,6 +426,7 @@ module.exports = {
   MAX_CHUNKS,
   MAX_OUTPUT_TOKENS,
   SYSTEM_PROMPT,
+  SYSTEM_PROMPT_TIDY,
   estimateTokens,
   maxTokensFor,
   detectLang,
