@@ -467,7 +467,7 @@ app.whenReady().then(async () => {
               code: polish.error && polish.error.code,
               preview: document.getElementById('polishBody').textContent,
               applyText: document.getElementById('polishApply').textContent,
-              paneHidden: document.getElementById('polishPane').hidden,
+              paneHidden: document.getElementById('polishModal').hidden,
               target: document.getElementById('polishTarget').textContent,
               tooltip: document.getElementById('polish').title,
               guardHidden: document.getElementById('polishGuard').hidden,
@@ -481,7 +481,7 @@ app.whenReady().then(async () => {
         p1.status === 'done' ? ok('润色成功（状态 done）') : bad(`润色没成功：${json(p1)}`);
         p1.preview === WANT ? ok(`预览显示润色结果：${p1.preview.slice(0, 34)}…`) : bad(`预览内容不对：${json(p1.preview)}`);
         p1.editor === P ? ok('预览阶段原文一个字都没改（不直接替换）') : bad(`原文被直接改了：${json(p1.editor)}`);
-        !p1.paneHidden ? ok('右侧出现并排对比面板') : bad('预览面板没出现');
+        !p1.paneHidden ? ok('弹出润色结果窗口（不占版面）') : bad('润色结果窗口没出现');
         p1.guardOk === true && p1.guardHidden === true ? ok('三重校验通过，没有误报') : bad(`校验误报：${json({ ok: p1.guardOk, hidden: p1.guardHidden })}`);
         p1.applyText === '采用' ? ok('校验通过时按钮是「采用」') : bad('按钮文案不对：' + p1.applyText);
         /127\.0\.0\.1/.test(p1.target) && /127\.0\.0\.1/.test(p1.tooltip)
@@ -507,7 +507,7 @@ app.whenReady().then(async () => {
             return JSON.stringify({
               editor: document.getElementById('editor').value,
               undoHidden: document.getElementById('undoPolish').hidden,
-              paneHidden: document.getElementById('polishPane').hidden,
+              paneHidden: document.getElementById('polishModal').hidden,
               statusText: document.getElementById('status').textContent,
               count: list.length,
               hist: list[0],
@@ -523,7 +523,7 @@ app.whenReady().then(async () => {
         p2.hist.polish && p2.hist.polish.style === 'business' ? ok('历史记录带了润色元数据（风格：商务）') : bad('历史记录没带润色元数据');
         p2.tag === '商务' ? ok('历史面板上出现风格标签') : bad('历史面板没有风格标签：' + p2.tag);
         !p2.undoHidden ? ok('出现「撤销润色」入口') : bad('没有撤销入口');
-        p2.paneHidden ? ok('采用后收起预览面板') : bad('采用后预览面板没收起');
+        p2.paneHidden ? ok('采用后自动关闭润色窗口') : bad('采用后润色窗口没关闭');
 
         const diskP = JSON.parse(fs.readFileSync(historyFile, 'utf8'));
         diskP.length === 1 && diskP[0].polish && diskP[0].polish.style === 'business' && diskP[0].original === P
@@ -595,7 +595,42 @@ app.whenReady().then(async () => {
           })()
         `);
 
-        // 6h) 校验兜底：变长 / 丢数字 → 展示结果但默认不建议采用，「放弃」后原文不变
+        // 6h) 「润色中」状态：弹窗立刻出现、可以取消，取消后原文不变
+        await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-timeout' } })`);
+        const during = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polish').click();
+            await wait(700);
+            const out = {
+              status: polish.status,
+              modalHidden: document.getElementById('polishModal').hidden,
+              title: document.getElementById('polishTitle').textContent,
+              discardText: document.getElementById('polishDiscard').textContent,
+              applyHidden: document.getElementById('polishApply').hidden,
+              bodyText: document.getElementById('polishBody').textContent,
+              editor: document.getElementById('editor').value,
+            };
+            document.getElementById('polishDiscard').click();
+            await wait(500);
+            out.afterCancelStatus = polish.status;
+            out.afterCancelHidden = document.getElementById('polishModal').hidden;
+            out.afterCancelEditor = document.getElementById('editor').value;
+            return JSON.stringify(out);
+          })()
+        `));
+        during.status === 'requesting' && during.modalHidden === false
+          ? ok('点「润色」立刻弹出「润色中」窗口（不再占右侧版面）')
+          : bad(`润色中状态不对：${json(during)}`);
+        /润色中/.test(during.title) && during.discardText === '取消' && during.applyHidden
+          ? ok(`润色中：可以取消（按钮「取消」，标题「${during.title}」，无「采用」）`)
+          : bad(`润色中的按钮不对：${json({ title: during.title, discard: during.discardText, apply: during.applyHidden })}`);
+        during.editor === P ? ok('润色中原文不动') : bad('润色中原文被改了');
+        during.afterCancelStatus === 'idle' && during.afterCancelHidden && during.afterCancelEditor === P
+          ? ok('取消生效：窗口关闭、原文不变')
+          : bad(`取消没生效：${json({ status: during.afterCancelStatus, hidden: during.afterCancelHidden })}`);
+
+        // 6i) 校验兜底：变长 / 丢数字 → 展示结果但默认不建议采用，「放弃」后原文不变
         for (const [model, wantCode, label] of [
           ['stub-long', '', '返回 1.8× 变长'],
           ['stub-drop-number', 'E_GUARD_FACT', '丢了数字'],
@@ -618,7 +653,7 @@ app.whenReady().then(async () => {
               document.getElementById('polishDiscard').click();
               await wait(200);
               out.afterDiscard = document.getElementById('editor').value;
-              out.paneHidden = document.getElementById('polishPane').hidden;
+              out.paneHidden = document.getElementById('polishModal').hidden;
               return JSON.stringify(out);
             })()
           `));
@@ -628,10 +663,10 @@ app.whenReady().then(async () => {
             : bad(`${label}：没触发校验 ${json(g)}`);
           !wantCode || g.code === wantCode ? ok(`${label}：校验码 ${g.code}`) : bad(`${label}：校验码不对 ${g.code}`);
           g.applyText === '仍要采用' ? ok(`${label}：按钮变成「仍要采用」（默认不采用）`) : bad(`${label}：按钮文案不对 ${g.applyText}`);
-          g.editor === P && g.afterDiscard === P && g.paneHidden ? ok(`${label}：「放弃」后原文不变、面板收起`) : bad(`${label}：放弃后状态不对 ${json(g)}`);
+          g.editor === P && g.afterDiscard === P && g.paneHidden ? ok(`${label}：「放弃」后原文不变、窗口关闭`) : bad(`${label}：放弃后状态不对 ${json(g)}`);
         }
 
-        // 6i) 各类失败：一律不改原文，并给出可读的错误
+        // 6j) 各类失败：一律不改原文，并给出可读的错误
         for (const [model, wantCode, label] of [
           ['stub-empty', 'E_EMPTY', '模型返回空内容'],
           ['stub-bad', 'E_BAD_RESPONSE', '返回结构不符'],
@@ -666,7 +701,7 @@ app.whenReady().then(async () => {
           console.log('  错误文案：' + f.msg.split('\n')[0]);
         }
 
-        // 6j) 地址校验与网络错误
+        // 6k) 地址校验与网络错误
         const badUrl = JSON.parse(
           await evalPage(`
             (async () => {
@@ -687,7 +722,7 @@ app.whenReady().then(async () => {
         );
         net.code === 'E_NETWORK' ? ok('本机服务连不上时报 E_NETWORK') : bad(`网络错误映射不对：${json(net)}`);
 
-        // 6k) 没配 Key：不发请求，直接引导去设置
+        // 6l) 没配 Key：不发请求，直接引导去设置
         delete process.env.OFFLINE_ASR_LLM_KEY;
         const noKey = JSON.parse(
           await evalPage(`(async () => JSON.stringify(await window.tinyasr.polishRun({ text: ${json(P)}, styleId: 'business' })))()`)
@@ -695,7 +730,7 @@ app.whenReady().then(async () => {
         process.env.OFFLINE_ASR_LLM_KEY = SMOKE_KEY;
         noKey.code === 'E_NO_KEY' ? ok('没配 Key 时直接 E_NO_KEY（不发请求）') : bad(`E_NO_KEY 映射不对：${json(noKey)}`);
 
-        // 6l) 限额：本分钟已成功 3 次，上限压到 1 就该被拦住
+        // 6m) 限额：本分钟已成功 3 次，上限压到 1 就该被拦住
         const usage1 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.getUsage()))()`));
         usage1.dayUsed >= 3 ? ok(`用量计数：今日 ${usage1.dayUsed} 次 · 约 ${usage1.tokensToday} tokens`) : bad(`用量计数不对：${json(usage1)}`);
         const rl = JSON.parse(
@@ -710,7 +745,7 @@ app.whenReady().then(async () => {
         const usage2 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.resetUsage()))()`));
         usage2.minuteUsed === 0 && usage2.dayUsed === 0 ? ok('「清零今日计数」生效') : bad(`清零没生效：${json(usage2)}`);
 
-        // 6m) 日志只记元信息：不能有正文，也不能有 Key
+        // 6n) 日志只记元信息：不能有正文，也不能有 Key
         const usageRaw = fs.readFileSync(path.join(userData, 'usage.json'), 'utf8');
         const logRaw = fs.readFileSync(path.join(userData, 'polish-log.jsonl'), 'utf8');
         !logRaw.includes(P.slice(0, 8)) && !usageRaw.includes(P.slice(0, 8))

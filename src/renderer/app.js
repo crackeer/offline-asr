@@ -1,7 +1,7 @@
 'use strict';
 // 渲染进程：界面 + 麦克风采集 + 三段式字幕 + 停止后可编辑 / 一键复制 / 历史记录 / 润色。
 // 识别全在 Worker 里（wasm），这里只做：把 16k / 单声道 / f32 的音频喂进去，把事件渲染成字幕。
-// 润色不直接改原文：先并排预览，用户点「采用」才写回，并且可以撤销（主进程负责真正发请求）。
+// 润色不直接改原文：先弹出「润色中」→ 结果弹窗，用户点「采用」才写回，并且可以撤销（主进程负责真正发请求）。
 
 const api = window.tinyasr;
 
@@ -46,7 +46,7 @@ const ui = {
   polishMenu: $('polishMenu'),
   polishMenuNote: $('polishMenuNote'),
   polishMenuList: $('polishMenuList'),
-  polishPane: $('polishPane'),
+  polishModal: $('polishModal'),
   polishTitle: $('polishTitle'),
   polishTarget: $('polishTarget'),
   polishBody: $('polishBody'),
@@ -527,26 +527,26 @@ function closePolishMenu() {
   ui.polishMenu.hidden = true;
 }
 
-/** 预览区（三种状态都走这里重画） */
+/** 润色弹窗（润色中 / 结果 / 失败三种状态都走这里重画） */
 function renderPolish() {
   ui.polishTarget.textContent = targetText();
 
   if (polish.status === 'requesting') {
-    ui.polishPane.hidden = false;
+    ui.polishModal.hidden = false;
     ui.polishTitle.textContent = `润色中 · ${styleName(polish.styleId)}`;
     ui.polishBody.className = 'polish-body loading';
-    ui.polishBody.textContent = '正在请求模型，原文暂时不动…';
+    ui.polishBody.textContent = '正在请求模型，原文暂时不动，可以取消…';
     ui.polishGuard.hidden = true;
-    ui.polishApply.hidden = false;
+    ui.polishApply.hidden = true;
     ui.polishApply.disabled = true;
-    ui.polishApply.textContent = '采用';
+    ui.polishDiscard.textContent = '取消';
     ui.polishRetry.hidden = true;
     return;
   }
 
   if (polish.status === 'failed') {
     const e = polish.error || {};
-    ui.polishPane.hidden = false;
+    ui.polishModal.hidden = false;
     ui.polishTitle.textContent = '润色失败（原文未改动）';
     ui.polishBody.className = 'polish-body error';
     ui.polishBody.textContent = e.message || '润色失败';
@@ -559,6 +559,7 @@ function renderPolish() {
     }
     ui.polishGuard.hidden = true;
     ui.polishApply.hidden = true;
+    ui.polishDiscard.textContent = '关闭';
     ui.polishRetry.hidden = !(e.code === 'E_NETWORK' || e.code === 'E_TIMEOUT');
     return;
   }
@@ -566,8 +567,8 @@ function renderPolish() {
   if (polish.status === 'done' && polish.result) {
     const r = polish.result;
     const g = r.guard || { ok: true, issues: [] };
-    ui.polishPane.hidden = false;
-    ui.polishTitle.textContent = `润色预览 · ${r.styleLabel}`;
+    ui.polishModal.hidden = false;
+    ui.polishTitle.textContent = `润色结果 · ${r.styleLabel}`;
     ui.polishBody.className = 'polish-body';
     ui.polishBody.textContent = r.text;
     if (g.ok) {
@@ -579,11 +580,12 @@ function renderPolish() {
     ui.polishApply.hidden = false;
     ui.polishApply.disabled = false;
     ui.polishApply.textContent = g.ok ? '采用' : '仍要采用';
+    ui.polishDiscard.textContent = '放弃';
     ui.polishRetry.hidden = true;
     return;
   }
 
-  ui.polishPane.hidden = true;
+  ui.polishModal.hidden = true;
 }
 
 function resetPolish() {
@@ -594,7 +596,7 @@ function resetPolish() {
   polish.undo = null;
   polish.seq += 1;
   ui.undoPolish.hidden = true;
-  ui.polishPane.hidden = true;
+  ui.polishModal.hidden = true;
   ui.polishBody.textContent = '';
   ui.polishGuard.hidden = true;
 }
@@ -644,14 +646,14 @@ async function runPolish(styleId) {
     const g = res.result.guard || {};
     setStatus(
       g.ok === false
-        ? `润色完成 · ${res.result.styleLabel} · 有 ${(g.issues || []).length} 项校验提示，见右侧`
+        ? `润色完成 · ${res.result.styleLabel} · 有 ${(g.issues || []).length} 项校验提示，见弹窗`
         : `润色完成 · ${res.result.styleLabel}${res.result.chunks > 1 ? ` · ${res.result.chunks} 段` : ''} · ${(res.result.ms / 1000).toFixed(1)}s`
     );
   } else if (res && res.code === 'E_NEED_ACK') {
     polish.status = 'idle';
     polish.error = null;
     polish.result = null;
-    ui.polishPane.hidden = true;
+    ui.polishModal.hidden = true;
     openPrivacyModal(sid, res.host);
     setStatus('润色前需要确认一次：文字会发到 ' + (res.host || '云端服务'));
   } else {
@@ -698,7 +700,7 @@ async function applyPolishResult() {
   polish.result = null;
   polish.status = 'idle';
   polish.sourceHash = '';
-  ui.polishPane.hidden = true;
+  ui.polishModal.hidden = true;
   ui.undoPolish.hidden = false;
   updateButtons();
   setStatus(`已采用润色（${r.styleLabel}）· 不满意可以点「撤销润色」`);
@@ -718,7 +720,7 @@ async function discardPolish() {
   polish.result = null;
   polish.error = null;
   polish.sourceHash = '';
-  ui.polishPane.hidden = true;
+  ui.polishModal.hidden = true;
   updateButtons();
   setStatus(wasRequesting ? '已取消润色，原文未改动。' : '已放弃润色，原文未改动。');
 }
@@ -1196,6 +1198,14 @@ document.addEventListener('click', (ev) => {
 ui.polishApply.addEventListener('click', () => applyPolishResult());
 ui.polishDiscard.addEventListener('click', () => discardPolish());
 ui.polishRetry.addEventListener('click', () => runPolish(polish.styleId));
+
+// Esc = 关闭润色弹窗（润色中就是取消）
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !ui.polishModal.hidden) {
+    ev.preventDefault();
+    discardPolish();
+  }
+});
 ui.undoPolish.addEventListener('click', () => undoAppliedPolish());
 
 ui.setPreset.addEventListener('change', () => applyPresetPlaceholders(ui.setPreset.value));

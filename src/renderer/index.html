@@ -46,36 +46,18 @@
 
       <div class="split">
         <section class="panes">
-          <div class="stage" id="stage">
-            <section class="pane-main">
-              <div class="pane-head">
-                <span id="paneLabel">实时字幕</span>
-                <span class="pane-hint" id="paneHint"></span>
-              </div>
-              <div class="caption" id="caption"></div>
-              <textarea
-                id="editor"
-                class="caption editor"
-                spellcheck="false"
-                placeholder="停止录音后，文字会出现在这里，可以直接改。"
-                hidden
-              ></textarea>
-            </section>
-
-            <section class="pane-polish" id="polishPane" hidden>
-              <div class="pane-head">
-                <span id="polishTitle">润色预览</span>
-                <span class="pane-hint" id="polishTarget"></span>
-              </div>
-              <div class="polish-body" id="polishBody"></div>
-              <div class="polish-guard" id="polishGuard" hidden></div>
-              <div class="polish-actions">
-                <button id="polishApply" class="primary" disabled>采用</button>
-                <button id="polishDiscard">放弃</button>
-                <button id="polishRetry" hidden>重试</button>
-              </div>
-            </section>
+          <div class="pane-head">
+            <span id="paneLabel">实时字幕</span>
+            <span class="pane-hint" id="paneHint"></span>
           </div>
+          <div class="caption" id="caption"></div>
+          <textarea
+            id="editor"
+            class="caption editor"
+            spellcheck="false"
+            placeholder="停止录音后，文字会出现在这里，可以直接改。"
+            hidden
+          ></textarea>
         </section>
 
         <aside class="history">
@@ -153,6 +135,25 @@
           <span class="grow"></span>
           <button id="privacyCancel">取消</button>
           <button id="privacyOk" class="primary">继续润色</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="polishModal" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <span id="polishTitle">润色</span>
+          <span class="modal-sub" id="polishTarget"></span>
+        </div>
+        <div class="modal-body">
+          <div class="polish-body" id="polishBody"></div>
+          <div class="polish-guard" id="polishGuard" hidden></div>
+        </div>
+        <div class="modal-foot">
+          <button id="polishRetry" hidden>重试</button>
+          <span class="grow"></span>
+          <button id="polishDiscard">放弃</button>
+          <button id="polishApply" class="primary" disabled>采用</button>
         </div>
       </div>
     </div>
