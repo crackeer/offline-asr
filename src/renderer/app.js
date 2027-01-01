@@ -481,8 +481,13 @@ function targetText() {
 
 function polishTitleText() {
   const s = settingsCache;
-  const where = !s || !s.hasKey ? '还没配置 AI 模型' : s.targetHost ? targetText() : '还没填服务地址';
-  return `润色当前文本（${where}）`;
+  const where = !hasModelConfig(s) ? '还没配置 AI 模型' : s.targetHost ? targetText() : '还没填服务地址';
+  return `AI 修改当前文本（${where}）`;
+}
+
+/** 服务地址 / 模型名 / Key 三样齐了才算配置完成 */
+function hasModelConfig(s) {
+  return !!(s && s.hasKey && s.llm && s.llm.baseURL && s.llm.model);
 }
 
 async function loadPolishConfig() {
@@ -511,7 +516,16 @@ async function refreshSettings() {
 
 function renderPolishMenu() {
   ui.polishMenuList.textContent = '';
+  let group = '';
   for (const st of polishStyles) {
+    // 分组标题只是视觉分组：选中后仍然走这一档自己的 id 和提示词
+    if (st.group !== group) {
+      group = st.group;
+      const title = document.createElement('div');
+      title.className = 'menu-group';
+      title.textContent = st.groupLabel || '';
+      ui.polishMenuList.append(title);
+    }
     const b = document.createElement('button');
     b.className = 'menu-item' + (st.id === polish.styleId ? ' active' : '');
     b.dataset.style = st.id;
@@ -612,19 +626,25 @@ async function runPolish(styleId) {
   const sid = styleId || polish.styleId || (polishStyles[0] && polishStyles[0].id) || 'business';
   polish.styleId = sid;
   if (mode !== 'edit') {
-    toast('停止录音后才能润色');
+    toast('停止录音后才能用 AI 修改');
     return;
   }
   const text = currentText();
   if (!text) {
-    toast('没有可润色的文本');
+    toast('没有可修改的文本');
     return;
   }
   if (polish.status === 'requesting') return;
 
-  // 先把当前文本落盘：历史记录里必须是「润色前」的原文
-  if (session.historyId) await syncEdit(session.historyId, text);
   await refreshSettings(); // 目标域名 / Key 状态都以主进程为准
+  // 没配模型就只弹一个 Toast：不跳设置页、不发请求、不开弹窗
+  if (!hasModelConfig(settingsCache)) {
+    toast('还没配置 AI 模型：点「设置模型…」填一下服务地址、模型名和 Key');
+    return;
+  }
+
+  // 先把当前文本落盘：历史记录里必须是「修改前」的原文
+  if (session.historyId) await syncEdit(session.historyId, text);
 
   polish.result = null;
   polish.error = null;
@@ -728,7 +748,7 @@ async function discardPolish() {
   polish.sourceHash = '';
   ui.polishModal.hidden = true;
   updateButtons();
-  setStatus(wasRequesting ? '已取消润色，原文未改动。' : '已放弃润色，原文未改动。');
+  setStatus(wasRequesting ? '已取消，原文未改动。' : '已放弃，原文未改动。');
 }
 
 async function undoAppliedPolish() {

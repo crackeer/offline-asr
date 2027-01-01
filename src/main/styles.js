@@ -7,6 +7,8 @@ const STYLES = [
     id: 'business',
     label: '商务',
     verb: '润色',
+    group: 'polish',
+    groupLabel: '文本润色',
     temperature: 0.4,
     // 长度比允许区间：0.85–1.15 是提示词的要求，这里留一点余量给模型
     lengthRange: [0.8, 1.3],
@@ -18,6 +20,8 @@ const STYLES = [
     id: 'playful',
     label: '俏皮',
     verb: '润色',
+    group: 'polish',
+    groupLabel: '文本润色',
     temperature: 0.6,
     lengthRange: [0.8, 1.3],
     instruction:
@@ -28,6 +32,8 @@ const STYLES = [
     id: 'gentle',
     label: '温和',
     verb: '润色',
+    group: 'polish',
+    groupLabel: '文本润色',
     temperature: 0.4,
     lengthRange: [0.8, 1.3],
     instruction:
@@ -36,8 +42,10 @@ const STYLES = [
   },
   {
     id: 'tidy',
-    label: '整理',
+    label: '整理概括',
     verb: '整理',
+    group: 'organize',
+    groupLabel: '整理概括',
     temperature: 0.3,
     // 「整理」要重排 / 分组 / 列表，长度本来就该浮动更大：合并重复会变短，加条目符号会变长
     lengthRange: [0.6, 1.8],
@@ -49,6 +57,8 @@ const STYLES = [
     id: 'expand',
     label: '扩写',
     verb: '扩写',
+    group: 'expand',
+    groupLabel: '扩写内容',
     temperature: 0.5,
     // 「扩写」方向相反：必须变长，所以区间整体大于 1。
     // 提示词要求 130%–200%，校验放宽到 115%–320%：短句展开成完整表达很容易超过 2 倍，
@@ -62,7 +72,14 @@ const STYLES = [
 
 /** 渲染进程能拿到的字段（instruction 是提示词，不必下发，但也不敏感） */
 function list() {
-  return STYLES.map((s) => ({ id: s.id, label: s.label, verb: s.verb || '润色', temperature: s.temperature }));
+  return STYLES.map((s) => ({
+    id: s.id,
+    label: s.label,
+    verb: s.verb || '润色',
+    group: s.group || 'polish',
+    groupLabel: s.groupLabel || '文本润色',
+    temperature: s.temperature,
+  }));
 }
 
 function has(id) {

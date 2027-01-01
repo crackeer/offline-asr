@@ -40,11 +40,14 @@ function truthy(v, label) {
 
 // ---------- 风格 ----------
 
-check('内置 5 档风格（商务 / 俏皮 / 温和 / 整理 / 扩写），字段齐全', () => {
+check('内置 5 档风格（3 组：文本润色 / 整理概括 / 扩写内容），字段齐全', () => {
   const list = styles.list();
   eq(list.map((s) => s.id), ['business', 'playful', 'gentle', 'tidy', 'expand']);
-  eq(list.map((s) => s.label), ['商务', '俏皮', '温和', '整理', '扩写']);
+  eq(list.map((s) => s.label), ['商务', '俏皮', '温和', '整理概括', '扩写']);
   eq(list.map((s) => s.verb), ['润色', '润色', '润色', '整理', '扩写']);
+  // 菜单分组：前三档一组、整理一档、扩写一档（分组只是视觉，档位 id / 提示词不变）
+  eq(list.map((s) => s.group), ['polish', 'polish', 'polish', 'organize', 'expand']);
+  eq([...new Set(list.map((s) => s.groupLabel))], ['文本润色', '整理概括', '扩写内容']);
   for (const s of list) truthy(typeof s.temperature === 'number' && s.temperature > 0, `${s.id} 缺 temperature`);
 });
 

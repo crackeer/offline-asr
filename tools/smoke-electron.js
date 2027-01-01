@@ -6,7 +6,7 @@
 //   4) 语言选项只有 简体 / 繁体 / English，默认简体中文
 //   5) 把 wav 按 40ms 一包灌给 Worker，停止录音后：文本可编辑、复制进剪贴板、历史记录落盘
 //   6) 改字后历史记录同步、历史记录能再复制和删除
-//   7) 润色：本地假 OpenAI 服务跑通「润色中 → 采用 → 撤销」，以及整理档 / 变长 / 丢数字 / 401 / 空返回 / 拒答 / 网络 / 限额
+//   7) AI 修改：本地假 OpenAI 服务跑通「分组菜单 → 无模型 Toast → 润色中 → 采用 → 撤销」，以及整理档 / 变长 / 丢数字 / 401 / 空返回 / 拒答 / 网络 / 限额
 //   8) 会话轮换、缺模型提示
 // 用法：
 //   npx electron tools/smoke-electron.js [音频文件]
@@ -418,14 +418,57 @@ app.whenReady().then(async () => {
       const P = '我们明天下午三点开会，讨论 2026 年的预算，大概 35% 要砍掉。';
       const WANT = `您好，${P.replace(/你/g, '您')}`;
       try {
-        // 6a) preload 暴露面：不能有任何读回明文 Key 的方法
+        // 6a) 分组菜单结构 + 没配模型时只弹 Toast（不跳设置页、不发请求）
+        const noCfg = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            enterEditMode('先随便放一段文字，用来点菜单。');
+            updateButtons();
+            document.getElementById('polishCaret').click();
+            await wait(200);
+            const list = document.getElementById('polishMenuList');
+            const shape = {
+              groups: [...list.querySelectorAll('.menu-group')].map((x) => x.textContent),
+              items: [...list.querySelectorAll('.menu-item')].map((x) => x.textContent),
+            };
+            const item = [...list.querySelectorAll('.menu-item')].find((b) => b.dataset.style === 'business');
+            if (item) item.click();
+            await wait(300);
+            return JSON.stringify({
+              ...shape,
+              buttonText: document.getElementById('polish').textContent,
+              toastHidden: document.getElementById('toast').hidden,
+              toastText: document.getElementById('toast').textContent,
+              settingsHidden: document.getElementById('settingsModal').hidden,
+              polishModalHidden: document.getElementById('polishModal').hidden,
+              status: polish.status,
+            });
+          })()
+        `));
+        noCfg.buttonText === 'AI 修改' ? ok('入口按钮改名为「AI 修改」') : bad('按钮文案不对：' + noCfg.buttonText);
+        json(noCfg.groups) === json(['文本润色', '整理概括', '扩写内容'])
+          ? ok('分组标题：文本润色 / 整理概括 / 扩写内容')
+          : bad('分组标题不对：' + json(noCfg.groups));
+        json(noCfg.items) === json(['商务', '俏皮', '温和', '整理概括', '扩写'])
+          ? ok('分档标签：商务 / 俏皮 / 温和 / 整理概括 / 扩写')
+          : bad('分档标签不对：' + json(noCfg.items));
+        !noCfg.toastHidden && /还没配置 AI 模型/.test(noCfg.toastText)
+          ? ok(`没配模型时点档位只弹 Toast：${noCfg.toastText.slice(0, 20)}…`)
+          : bad(`没配模型时没有 Toast：${json(noCfg)}`);
+        noCfg.settingsHidden ? ok('没配模型时不会跳去设置页') : bad('没配模型时把设置页打开了');
+        noCfg.polishModalHidden && noCfg.status === 'idle' ? ok('没配模型时不开弹窗、不发请求') : bad(`没配模型时状态不对：${json(noCfg)}`);
+        stub.requests.filter((r) => r.url.endsWith('/chat/completions')).length === 0
+          ? ok('没配模型时一条请求都没发')
+          : bad('没配模型却发了请求');
+
+        // 6b) preload 暴露面：不能有任何读回明文 Key 的方法
         const names = JSON.parse(await evalPage(`JSON.stringify(Object.keys(window.tinyasr))`));
         const leaky = names.filter((k) => /key/i.test(k) && k !== 'setKey' && k !== 'clearKey');
         leaky.length
           ? bad('preload 里有可疑的 Key 方法：' + leaky.join(', '))
           : ok(`preload 暴露 ${names.length} 个方法，没有能读回明文 Key 的入口`);
 
-        // 6b) 配置指向假服务（回环地址 = 不出本机，所以不会弹外发确认）
+        // 6c) 配置指向假服务（回环地址 = 不出本机，所以不会弹外发确认）
         const cfgStr = await evalPage(`
           (async () => {
             await window.tinyasr.saveSettings({ llm: { preset: 'custom', baseURL: ${json(stub.baseURL)}, model: 'stub-normal' }, limits: { perMinute: 20, perDay: 100 } });
@@ -441,7 +484,7 @@ app.whenReady().then(async () => {
           ? ok(`Key 来自环境变量，只下发掩码 ${cfg.masked}`)
           : bad(`Key 状态不对：${json({ hasKey: cfg.hasKey, source: cfg.keySource })}`);
 
-        // 6c) 造一段可编辑文本 + 一条历史记录（不依赖音频）
+        // 6d) 造一段可编辑文本 + 一条历史记录（不依赖音频）
         const setup = JSON.parse(await evalPage(`
           (async () => {
             enterEditMode(${json(P)});
@@ -452,9 +495,9 @@ app.whenReady().then(async () => {
             return JSON.stringify({ id: item.id, disabled: document.getElementById('polish').disabled });
           })()
         `));
-        setup.disabled === false ? ok('可编辑且有文本时「润色」可点') : bad('有文本但「润色」不可点');
+        setup.disabled === false ? ok('可编辑且有文本时「AI 修改」可点') : bad('有文本但「AI 修改」不可点');
 
-        // 6d) 正常润色：只出预览，不动原文
+        // 6e) 正常润色：只出预览，不动原文
         stub.requests.length = 0;
         const p1 = JSON.parse(await evalPage(`
           (async () => {
@@ -497,7 +540,7 @@ app.whenReady().then(async () => {
           ? ok(`发出去的就是编辑框里的文本（${chats[0].charsIn} 字）`)
           : bad(`发出去的文本不对：${json(chats[0] && chats[0].charsIn)}`);
 
-        // 6e) 采用：写回编辑框 + 并进同一条历史记录（不新增条目）
+        // 6f) 采用：写回编辑框 + 并进同一条历史记录（不新增条目）
         const p2 = JSON.parse(await evalPage(`
           (async () => {
             document.getElementById('polishApply').click();
@@ -530,7 +573,7 @@ app.whenReady().then(async () => {
           ? ok('历史记录落盘时也带上了 original / polish')
           : bad(`落盘内容不对：${json(diskP)}`);
 
-        // 6f) 撤销：编辑框和历史记录一起回滚，风格标签一起摘掉
+        // 6g) 撤销：编辑框和历史记录一起回滚，风格标签一起摘掉
         const p3 = JSON.parse(await evalPage(`
           (async () => {
             document.getElementById('undoPolish').click();
@@ -548,7 +591,7 @@ app.whenReady().then(async () => {
         !p3.hist.polish && !p3.tag ? ok('撤销后风格标签一起去掉') : bad('撤销后还留着风格标签');
         p3.undoHidden ? ok('撤销后入口收起（只留一级撤销）') : bad('撤销入口没收起');
 
-        // 6g) 长文本切块：约 830 字 → 分 2 次请求，段落分隔在拼回来时保留
+        // 6h) 长文本切块：约 830 字 → 分 2 次请求，段落分隔在拼回来时保留
         const LONG = `${'这是一段用来测试切块的中文文本，里面有 2026 年的数字。'.repeat(16)}\n\n${'第二段继续说别的事情，也带一个 35% 的百分比。'.repeat(16)}`;
         await evalPage(`
           (async () => {
@@ -595,7 +638,7 @@ app.whenReady().then(async () => {
           })()
         `);
 
-        // 6h) 「润色中」状态：弹窗立刻出现、可以取消，取消后原文不变
+        // 6i) 「润色中」状态：弹窗立刻出现、可以取消，取消后原文不变
         await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-timeout' } })`);
         const during = JSON.parse(await evalPage(`
           (async () => {
@@ -630,7 +673,7 @@ app.whenReady().then(async () => {
           ? ok('取消生效：窗口关闭、原文不变')
           : bad(`取消没生效：${json({ status: during.afterCancelStatus, hidden: during.afterCancelHidden })}`);
 
-        // 6i) 校验兜底：变长 / 丢数字 → 展示结果但默认不建议采用，「放弃」后原文不变
+        // 6j) 校验兜底：变长 / 丢数字 → 展示结果但默认不建议采用，「放弃」后原文不变
         for (const [model, wantCode, label] of [
           ['stub-long', '', '返回 1.8× 变长'],
           ['stub-drop-number', 'E_GUARD_FACT', '丢了数字'],
@@ -666,7 +709,7 @@ app.whenReady().then(async () => {
           g.editor === P && g.afterDiscard === P && g.paneHidden ? ok(`${label}：「放弃」后原文不变、窗口关闭`) : bad(`${label}：放弃后状态不对 ${json(g)}`);
         }
 
-        // 6j) 各类失败：一律不改原文，并给出可读的错误
+        // 6k) 各类失败：一律不改原文，并给出可读的错误
         for (const [model, wantCode, label] of [
           ['stub-empty', 'E_EMPTY', '模型返回空内容'],
           ['stub-bad', 'E_BAD_RESPONSE', '返回结构不符'],
@@ -701,7 +744,7 @@ app.whenReady().then(async () => {
           console.log('  错误文案：' + f.msg.split('\n')[0]);
         }
 
-        // 6k) 地址校验与网络错误
+        // 6l) 地址校验与网络错误
         const badUrl = JSON.parse(
           await evalPage(`
             (async () => {
@@ -722,7 +765,7 @@ app.whenReady().then(async () => {
         );
         net.code === 'E_NETWORK' ? ok('本机服务连不上时报 E_NETWORK') : bad(`网络错误映射不对：${json(net)}`);
 
-        // 6l) 没配 Key：不发请求，直接引导去设置
+        // 6m) 没配 Key：不发请求，直接引导去设置
         delete process.env.OFFLINE_ASR_LLM_KEY;
         const noKey = JSON.parse(
           await evalPage(`(async () => JSON.stringify(await window.tinyasr.polishRun({ text: ${json(P)}, styleId: 'business' })))()`)
@@ -730,7 +773,7 @@ app.whenReady().then(async () => {
         process.env.OFFLINE_ASR_LLM_KEY = SMOKE_KEY;
         noKey.code === 'E_NO_KEY' ? ok('没配 Key 时直接 E_NO_KEY（不发请求）') : bad(`E_NO_KEY 映射不对：${json(noKey)}`);
 
-        // 6m) 限额：本分钟已成功 3 次，上限压到 1 就该被拦住
+        // 6n) 限额：本分钟已成功 3 次，上限压到 1 就该被拦住
         const usage1 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.getUsage()))()`));
         usage1.dayUsed >= 3 ? ok(`用量计数：今日 ${usage1.dayUsed} 次 · 约 ${usage1.tokensToday} tokens`) : bad(`用量计数不对：${json(usage1)}`);
         const rl = JSON.parse(
@@ -745,10 +788,10 @@ app.whenReady().then(async () => {
         const usage2 = JSON.parse(await evalPage(`(async () => JSON.stringify(await window.tinyasr.resetUsage()))()`));
         usage2.minuteUsed === 0 && usage2.dayUsed === 0 ? ok('「清零今日计数」生效') : bad(`清零没生效：${json(usage2)}`);
 
-        // 6n) 「整理」档：允许重排 + 列表化，事实必须不变
+        // 6o) 「整理」档：允许重排 + 列表化，事实必须不变
         await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-tidy' }, limits: { perMinute: 20, perDay: 100 } })`);
         const menuCount = await evalPage(`document.querySelectorAll('#polishMenuList .menu-item').length`);
-        menuCount === 5 ? ok('「润色 ▾」里有 5 档风格（商务 / 俏皮 / 温和 / 整理 / 扩写）') : bad('菜单里的风格数不对：' + menuCount);
+        menuCount === 5 ? ok('「AI 修改 ▾」里有 5 档、分 3 组（文本润色 / 整理概括 / 扩写内容）') : bad('菜单里的风格数不对：' + menuCount);
         // 前面切块用例把 session.historyId 置空了，这里重新造一条，才能验证「并进同一条记录 + 风格标签」
         await evalPage(`
           (async () => {
@@ -780,7 +823,7 @@ app.whenReady().then(async () => {
             });
           })()
         `));
-        td.label === '整理' ? ok('菜单里有「整理」这一档') : bad('没找到「整理」菜单项：' + json(td.label));
+        td.label === '整理概括' ? ok('菜单里有「整理概括」这一档') : bad('没找到「整理概括」菜单项：' + json(td.label));
         td.status === 'done' && td.guardHidden === true
           ? ok('整理档：重排 + 列表化但事实一致 → 不报警')
           : bad(`整理档误报了：${json(td)}`);
@@ -802,7 +845,7 @@ app.whenReady().then(async () => {
           })()
         `));
         ta.editor === td.preview ? ok('整理结果采用后替换编辑框') : bad('采用整理结果没写回编辑框');
-        ta.style === 'tidy' && ta.tag === '整理' ? ok('历史记录里标成「整理」') : bad(`历史标签不对：${json({ style: ta.style, tag: ta.tag })}`);
+        ta.style === 'tidy' && ta.tag === '整理概括' ? ok('历史记录里标成「整理概括」') : bad(`历史标签不对：${json({ style: ta.style, tag: ta.tag })}`);
         ta.histText === td.preview ? ok('整理结果并进了同一条历史记录') : bad('历史记录没同步整理结果');
 
         const tu = JSON.parse(await evalPage(`
@@ -840,7 +883,7 @@ app.whenReady().then(async () => {
           : bad(`整理档没拦住新事实：${json(tf)}`);
         tf.editor === P ? ok('整理档报警时原文不动') : bad('整理档报警时原文被改了');
 
-        // 6o) 「扩写」档：必须变长，但事实一个都不许新增
+        // 6p) 「扩写」档：必须变长，但事实一个都不许新增
         await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-expand' }, limits: { perMinute: 20, perDay: 100 } })`);
         const ex = JSON.parse(await evalPage(`
           (async () => {

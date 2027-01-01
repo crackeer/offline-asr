@@ -486,6 +486,18 @@ button.link:hover:not(:disabled) {
   background: var(--line);
 }
 
+/* 下拉菜单里的分组标题（只是视觉分组，不影响选中后的档位） */
+.menu-group {
+  padding: 6px 9px 2px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+}
+
+.menu-group:first-child {
+  padding-top: 4px;
+}
+
 /* 润色弹窗里的结果区：长文本自己滚动，弹窗不会撑破窗口 */
 .polish-body {
   max-height: 48vh;
