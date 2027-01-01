@@ -467,10 +467,10 @@ function styleName(id) {
   return s ? s.label : id || '';
 }
 
-/** 「整理」档动的是结构，弹窗和状态栏就别再说「润色」 */
+/** 每档的动词由主进程下发：商务 / 俏皮 / 温和 = 润色，整理 = 整理，扩写 = 扩写 */
 function verbOf(id) {
   const s = polishStyles.find((x) => x.id === id);
-  return s && s.restructure ? '整理' : '润色';
+  return (s && s.verb) || '润色';
 }
 
 function targetText() {

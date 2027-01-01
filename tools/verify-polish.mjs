@@ -40,13 +40,12 @@ function truthy(v, label) {
 
 // ---------- 风格 ----------
 
-check('内置 4 档风格（商务 / 俏皮 / 温和 / 整理），字段齐全', () => {
+check('内置 5 档风格（商务 / 俏皮 / 温和 / 整理 / 扩写），字段齐全', () => {
   const list = styles.list();
-  eq(list.map((s) => s.id), ['business', 'playful', 'gentle', 'tidy']);
-  eq(list.map((s) => s.label), ['商务', '俏皮', '温和', '整理']);
+  eq(list.map((s) => s.id), ['business', 'playful', 'gentle', 'tidy', 'expand']);
+  eq(list.map((s) => s.label), ['商务', '俏皮', '温和', '整理', '扩写']);
+  eq(list.map((s) => s.verb), ['润色', '润色', '润色', '整理', '扩写']);
   for (const s of list) truthy(typeof s.temperature === 'number' && s.temperature > 0, `${s.id} 缺 temperature`);
-  // 「整理」允许重排，其余三档不允许
-  eq(styles.STYLES.filter((s) => s.restructure).map((s) => s.id), ['tidy']);
 });
 
 check('未知风格 id 退回第一档（不把乱填的 id 发出去）', () => {
@@ -86,6 +85,20 @@ check('「整理」用单独一套 system prompt（允许重排，不再要求�
   truthy(tidy[1].content.includes('待整理文本：'), '整理档 user 文案不对');
   truthy(biz[1].content.includes('待润色文本：'), '润色档 user 文案不对');
   truthy(tidy[1].content.includes(`<<<\n一段话。\n>>>`), '原文没被 <<< >>> 包住');
+});
+
+check('「扩写」用第三套 system prompt（要求变长、禁止新增事实）', () => {
+  const ex = polish.buildMessages('一段话。', 'expand');
+  eq(ex[0].content, polish.SYSTEM_PROMPT_EXPAND);
+  truthy(ex[0].content.includes('130%–200%'), '扩写提示词缺长度区间');
+  truthy(ex[0].content.includes('事实零新增'), '扩写提示词缺事实约束');
+  truthy(ex[0].content.includes('立场不变'), '扩写提示词缺立场约束');
+  truthy(!ex[0].content.includes('结构尽量不变'), '扩写档不该要求结构不变');
+  truthy(ex[1].content.includes('待扩写文本：'), '扩写档 user 文案不对');
+  truthy(ex[1].content.includes(`<<<\n一段话。\n>>>`), '原文没被 <<< >>> 包住');
+  for (const id of ['business', 'playful', 'gentle']) {
+    eq(polish.buildMessages('一段话。', id)[0].content, polish.SYSTEM_PROMPT, id + ' 的 system prompt 被改动了');
+  }
 });
 
 // ---------- 切块 ----------
@@ -242,6 +255,33 @@ check('「整理」档事实与语言校验照旧保留', () => {
   eq(extra.code, 'E_GUARD_FACT');
   const lang = polish.validate('今天天气不错我们出去走走吧', 'The weather is nice today, let us go out for a walk.', 'tidy');
   truthy(lang.issues.some((i) => i.type === 'lang'), '没报语言不一致');
+});
+
+check('「扩写」长度区间独立：2× 通过，商务 / 整理都报警', () => {
+  const t = '今天天气不错我们出去走走吧顺便买点东西回来';
+  const out = `${t}，把前后意思说完整一些，也把省略的主语补上`;
+  const ex = polish.validate(t, out, 'expand');
+  eq(ex.ok, true, '扩写档误报了：' + JSON.stringify(ex.issues));
+  eq(polish.validate(t, out, 'business').code, 'E_GUARD_LENGTH');
+  eq(polish.validate(t, out, 'tidy').code, 'E_GUARD_LENGTH');
+});
+
+check('「扩写」短句展开到 2.9× 也算正常，3.5× 才报警', () => {
+  const t = '明天下午三点开会，讨论预算。'; // 13 字
+  const short = polish.validate(t, '简单来说，明天下午三点开会，讨论预算。具体来说，就是把上面这些事情说得更完整一些。', 'expand');
+  truthy(short.ratio > 2.8, '这条用例没到 2.8×：' + short.ratio);
+  eq(short.ok, true, '短句展开被误报：' + JSON.stringify(short.issues));
+  const fat = `${t}${'把话说得更完整一些，让前后的意思连起来。'.repeat(5)}`;
+  eq(polish.validate(t, fat, 'expand').code, 'E_GUARD_LENGTH');
+});
+
+check('「扩写」新增数字 / 丢数字 / 换语言都要报警', () => {
+  const inText = '明天下午三点开会，讨论 2026 年的预算。';
+  eq(polish.validate(inText, '明天下午三点开会，讨论 2026 年的预算，大概要砍掉 35%。', 'expand').code, 'E_GUARD_FACT');
+  eq(polish.validate(inText, '明天下午开会，讨论预算的事情，需要说清楚。', 'expand').code, 'E_GUARD_FACT');
+  const lang = polish.validate('今天天气不错我们出去走走吧', 'This note keeps the same facts.', 'expand');
+  truthy(lang.issues.some((i) => i.type === 'lang'), '没报语言不一致：' + JSON.stringify(lang.issues));
+  eq(lang.code, 'E_GUARD_LANG');
 });
 
 // ---------- 拒答 / token ----------

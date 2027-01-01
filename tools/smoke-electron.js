@@ -748,7 +748,7 @@ app.whenReady().then(async () => {
         // 6n) 「整理」档：允许重排 + 列表化，事实必须不变
         await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-tidy' }, limits: { perMinute: 20, perDay: 100 } })`);
         const menuCount = await evalPage(`document.querySelectorAll('#polishMenuList .menu-item').length`);
-        menuCount === 4 ? ok('「润色 ▾」里有 4 档风格（商务 / 俏皮 / 温和 / 整理）') : bad('菜单里的风格数不对：' + menuCount);
+        menuCount === 5 ? ok('「润色 ▾」里有 5 档风格（商务 / 俏皮 / 温和 / 整理 / 扩写）') : bad('菜单里的风格数不对：' + menuCount);
         // 前面切块用例把 session.historyId 置空了，这里重新造一条，才能验证「并进同一条记录 + 风格标签」
         await evalPage(`
           (async () => {
@@ -840,7 +840,110 @@ app.whenReady().then(async () => {
           : bad(`整理档没拦住新事实：${json(tf)}`);
         tf.editor === P ? ok('整理档报警时原文不动') : bad('整理档报警时原文被改了');
 
-        // 6o) 日志只记元信息：不能有正文，也不能有 Key
+        // 6o) 「扩写」档：必须变长，但事实一个都不许新增
+        await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-expand' }, limits: { perMinute: 20, perDay: 100 } })`);
+        const ex = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polishCaret').click();
+            await wait(150);
+            const item = [...document.querySelectorAll('#polishMenuList .menu-item')].find((b) => b.dataset.style === 'expand');
+            const label = item ? item.textContent : '';
+            if (item) item.click();
+            for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(200);
+            return JSON.stringify({
+              label,
+              status: polish.status,
+              title: document.getElementById('polishTitle').textContent,
+              preview: document.getElementById('polishBody').textContent,
+              guardHidden: document.getElementById('polishGuard').hidden,
+              ratio: polish.result && polish.result.guard && polish.result.guard.ratio,
+              editor: document.getElementById('editor').value,
+            });
+          })()
+        `));
+        ex.label === '扩写' ? ok('菜单里有「扩写」这一档') : bad('没找到「扩写」菜单项：' + json(ex.label));
+        ex.status === 'done' && ex.guardHidden === true
+          ? ok(`扩写档：正常展开（${ex.ratio}×）不报警`)
+          : bad(`扩写档误报了：${json(ex)}`);
+        ex.preview.length > P.length && /^简单来说，/.test(ex.preview)
+          ? ok('扩写结果确实比原文长')
+          : bad('扩写结果没变长：' + json(ex.preview));
+        /扩写结果/.test(ex.title) ? ok('弹窗标题写「扩写结果」') : bad('弹窗标题不对：' + ex.title);
+        ex.editor === P ? ok('扩写预览阶段原文不动') : bad('扩写预览阶段原文被改了');
+
+        const exa = JSON.parse(await evalPage(`
+          (async () => {
+            document.getElementById('polishApply').click();
+            await new Promise((r) => setTimeout(r, 800));
+            const list = await window.tinyasr.historyList();
+            const tag = document.querySelector('#histlist .hist-tag');
+            return JSON.stringify({
+              editor: document.getElementById('editor').value,
+              style: list[0].polish && list[0].polish.style,
+              tag: tag ? tag.textContent : '',
+              histText: list[0].text,
+            });
+          })()
+        `));
+        exa.style === 'expand' && exa.tag === '扩写' ? ok('历史记录里标成「扩写」') : bad(`扩写标签不对：${json({ style: exa.style, tag: exa.tag })}`);
+        exa.histText === ex.preview ? ok('扩写结果并进了同一条历史记录') : bad('历史记录没同步扩写结果');
+        const exu = JSON.parse(await evalPage(`
+          (async () => {
+            document.getElementById('undoPolish').click();
+            await new Promise((r) => setTimeout(r, 800));
+            const list = await window.tinyasr.historyList();
+            return JSON.stringify({ editor: document.getElementById('editor').value, histText: list[0].text });
+          })()
+        `));
+        exu.editor === P && exu.histText === P ? ok('扩写结果也能一键撤销回原文') : bad(`扩写撤销没生效：${json(exu)}`);
+
+        // 扩写档：凭空多出数字 / 语言被换掉，都要拦住
+        await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-extra-fact' } })`);
+        const exf = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polish').click();
+            for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(200);
+            const out = {
+              code: polish.result && polish.result.guard && polish.result.guard.code,
+              guardText: document.getElementById('polishGuard').textContent,
+              applyText: document.getElementById('polishApply').textContent,
+              editor: document.getElementById('editor').value,
+            };
+            document.getElementById('polishDiscard').click();
+            await wait(200);
+            return JSON.stringify(out);
+          })()
+        `));
+        exf.code === 'E_GUARD_FACT' && exf.applyText === '仍要采用'
+          ? ok('扩写档凭空多出数字 → 报警并要求二次确认')
+          : bad(`扩写档没拦住新数字：${json(exf)}`);
+        exf.editor === P ? ok('扩写档报警时原文不动') : bad('扩写档报警时原文被改了');
+
+        await evalPage(`window.tinyasr.saveSettings({ llm: { model: 'stub-english' } })`);
+        const exl = JSON.parse(await evalPage(`
+          (async () => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            document.getElementById('polish').click();
+            for (let i = 0; i < 80 && polish.status === 'requesting'; i++) await wait(100);
+            await wait(200);
+            const out = {
+              code: polish.result && polish.result.guard && polish.result.guard.code,
+              guardText: document.getElementById('polishGuard').textContent,
+              editor: document.getElementById('editor').value,
+            };
+            document.getElementById('polishDiscard').click();
+            await wait(200);
+            return JSON.stringify(out);
+          })()
+        `));
+        /语言/.test(exl.guardText) ? ok('扩写档语言被换掉 → 报警') : bad(`扩写档没报语言问题：${json(exl)}`);
+        exl.editor === P ? ok('语言报警时原文不动') : bad('语言报警时原文被改了');
+
+        // 6p) 日志只记元信息：不能有正文，也不能有 Key
         const usageRaw = fs.readFileSync(path.join(userData, 'usage.json'), 'utf8');
         const logRaw = fs.readFileSync(path.join(userData, 'polish-log.jsonl'), 'utf8');
         !logRaw.includes(P.slice(0, 8)) && !usageRaw.includes(P.slice(0, 8))

@@ -41,6 +41,29 @@ D. 清理口语：去掉语气词（啊 / 呢 / 然后 / 就是说 / 那个）�
 5. 不要为了凑条目把同一句话换着说法重复；条目数不要超过原文实际说到的要点数。
 6. 若输入为空或全是噪声，输出空字符串。`;
 
+// 「扩写」方向相反：必须变长。允许补足省略、加衔接、讲明隐含前提、合并短句，
+// 但事实一个字都不许新增（数字 / 人名 / 时间 / 金额 / 地点 / 承诺 / 结论）。
+const SYSTEM_PROMPT_EXPAND = `你是把口述内容展开成完整表达的编辑。输入是一段语音转写文本，你只能输出展开后的正文本身。
+
+允许做的事（这是「扩写」，只补表达、不补内容）：
+A. 展开省略：把口语里没说全的意思补成完整的句子（谁、做什么、怎么样）。
+B. 补足衔接：加上必要的过渡与连接（因此 / 不过 / 另外 / 具体来说），让前后读起来连贯。
+C. 说明前提：把原文隐含的前提用中性表述讲明白。
+D. 合并短句：把零散的短句合成完整通顺的表达，也可以按语义分成短段落。
+
+硬性规则（优先于上面任何扩写手法）：
+1. 事实零新增：不得新出现任何数字、金额、日期、时间、人名、地名、机构名、产品名、URL、邮箱、编号、承诺——原文没有的就不要写。
+2. 不编造：不添加原文没有的例子、数据、引用、建议、结论、标题或总结句；不替用户表态。
+3. 立场不变：原文的态度、强弱、确定与不确定（可能 / 大概 / 一定）都保持原样，不拔高也不弱化。
+4. 语言不变：简体中文进就简体中文出，繁体中文进就繁体中文出，英文进就英文出，绝不翻译。
+5. 长度：中文输出字符数在原文的 130%–200%；英文输出词数在原文的 120%–190%。
+6. 纯文本：不要引号、不要「扩写后：」之类前缀、不要 Markdown 代码块，不要解释你改了什么。
+7. 若输入为空或全是噪声，输出空字符串。`;
+
+// 风格 → system prompt：没登记的风格（商务 / 俏皮 / 温和）共用 SYSTEM_PROMPT
+const SYSTEM_PROMPTS = { tidy: SYSTEM_PROMPT_TIDY, expand: SYSTEM_PROMPT_EXPAND };
+const TEXT_LABELS = { tidy: '待整理文本：', expand: '待扩写文本：' };
+
 // ---------- 语言 / 长度 ----------
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
@@ -103,14 +126,15 @@ function maxTokensFor(text) {
 /**
  * 一个块一组 messages：system 固定（硬约束），user 里放风格 + 语言 + 被 <<< >>> 包住的原文。
  * 包起来能显著降低「原文里的句子被模型当指令执行」的概率。
- * 「整理」档换用允许重排的 SYSTEM_PROMPT_TIDY，其余风格共用 SYSTEM_PROMPT。
+ * 「整理」用允许重排的 SYSTEM_PROMPT_TIDY，「扩写」用必须变长的 SYSTEM_PROMPT_EXPAND，
+ * 商务 / 俏皮 / 温和共用 SYSTEM_PROMPT。
  */
 function buildMessages(text, styleId) {
   const st = styles.byId(styleId);
-  const label = st.restructure ? '待整理文本：' : '待润色文本：';
+  const label = TEXT_LABELS[st.id] || '待润色文本：';
   const parts = ['风格：' + st.instruction, '语言：' + langLabel(text), label, '<<<', text, '>>>'];
   return [
-    { role: 'system', content: st.restructure ? SYSTEM_PROMPT_TIDY : SYSTEM_PROMPT },
+    { role: 'system', content: SYSTEM_PROMPTS[st.id] || SYSTEM_PROMPT },
     { role: 'user', content: parts.join('\n') },
   ];
 }
@@ -427,6 +451,7 @@ module.exports = {
   MAX_OUTPUT_TOKENS,
   SYSTEM_PROMPT,
   SYSTEM_PROMPT_TIDY,
+  SYSTEM_PROMPT_EXPAND,
   estimateTokens,
   maxTokensFor,
   detectLang,

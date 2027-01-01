@@ -6,6 +6,8 @@
 //   stub-long         返回 1.8× 长度的内容（触发长度校验）
 //   stub-drop-number  把数字全删掉（触发事实校验）
 //   stub-tidy         整理档：重排 + 列表化，事实不变
+//   stub-expand       扩写档：补衔接与省略，事实不变
+//   stub-english      把中文换成英文（验证语言校验）
 //   stub-extra-fact   凭空多送一个数字（验证事实校验）
 //   stub-refusal      模型拒答
 //   stub-bad          返回结构不符的 JSON（没有 choices）
@@ -49,6 +51,14 @@ function reply(model, text) {
       const lines = parts.map((x) => x.replace(/[。！？!?；;，,]+$/, '')).filter(Boolean).reverse();
       return { status: 200, content: lines.map((x) => `- ${x}。`).join('\n') };
     }
+    case 'stub-expand': {
+      // 模拟「扩写」：只补衔接与省略，事实一个不加（验证扩写档不会误报）
+      const t = String(text).replace(/[。！？!?]+$/, '');
+      return { status: 200, content: `简单来说，${t}。具体来说，就是把上面这些事情说得更完整一些。` };
+    }
+    case 'stub-english':
+      // 语言变了：任何一档都该报 E_GUARD_LANG
+      return { status: 200, content: 'This note keeps the same facts.' };
     case 'stub-extra-fact':
       // 凭空多出一个数字：任何一档都该报警
       return { status: 200, content: `${normalize(text)}\n\n另外预算还要再砍 20%。` };
