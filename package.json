@@ -3,6 +3,11 @@
   "productName": "离线语音转文字",
   "version": "0.3.0",
   "description": "本地离线语音转文字桌面应用（Electron + tinyasr WebAssembly）",
+  "homepage": "https://github.com/crackeer/offline-asr",
+  "author": {
+    "name": "crackeer",
+    "email": "crackeer@users.noreply.github.com"
+  },
   "main": "src/main/main.js",
   "license": "Apache-2.0",
   "private": true,
@@ -75,7 +80,8 @@
     },
     "linux": {
       "target": [
-        "AppImage"
+        "AppImage",
+        "deb"
       ],
       "category": "AudioVideo"
     }
