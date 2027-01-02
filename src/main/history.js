@@ -21,6 +21,17 @@ function isItem(it) {
   return it && typeof it.id === 'string' && typeof it.text === 'string' && typeof it.at === 'string';
 }
 
+/** 只留认识的字段：老版本写进去的润色元数据（original / polish）在读的时候就被丢掉 */
+function normalize(it) {
+  return {
+    id: it.id,
+    at: it.at,
+    lang: typeof it.lang === 'string' ? it.lang : '',
+    langLabel: typeof it.langLabel === 'string' ? it.langLabel : '',
+    text: it.text,
+  };
+}
+
 function clip(text) {
   const s = typeof text === 'string' ? text : '';
   return s.length > MAX_TEXT ? s.slice(0, MAX_TEXT) : s;
@@ -31,7 +42,7 @@ async function readAll() {
   try {
     const data = JSON.parse(await fs.readFile(file(), 'utf8'));
     // 文件被手改坏 / 版本不对时不要让整个应用起不来，能用的条目留着
-    cache = Array.isArray(data) ? data.filter(isItem) : [];
+    cache = Array.isArray(data) ? data.filter(isItem).map(normalize) : [];
   } catch {
     cache = [];
   }
@@ -80,31 +91,14 @@ function add(input) {
 }
 
 /**
- * 用户停止后手工改字 / 采用润色：覆盖这条记录的文本。
- * meta 是可选的润色元数据（isItem 不校验它们，旧文件照读）：
- *   original：第一次润色前的原文，只在第一次采用时写入，供「对比原文 / 回滚」；
- *   polish：{style, model, at}，传 null 表示撤销/清掉风格标签。
+ * 用户停止后手工改字：覆盖这条记录的文本。
  */
-function update(id, text, meta) {
+function update(id, text) {
   return enqueue(async () => {
     const all = await readAll();
     const it = all.find((x) => x.id === id);
     if (!it) return null;
     it.text = clip(text);
-    if (meta && typeof meta === 'object') {
-      if (typeof meta.original === 'string' && meta.original && !it.original) {
-        it.original = clip(meta.original);
-      }
-      if (meta.polish === null) {
-        delete it.polish;
-      } else if (meta.polish && typeof meta.polish === 'object') {
-        it.polish = {
-          style: typeof meta.polish.style === 'string' ? meta.polish.style : '',
-          model: typeof meta.polish.model === 'string' ? meta.polish.model : '',
-          at: typeof meta.polish.at === 'string' ? meta.polish.at : new Date().toISOString(),
-        };
-      }
-    }
     await persist();
     return { ...it };
   });

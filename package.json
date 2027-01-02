@@ -1,7 +1,7 @@
 {
   "name": "offline-asr-desktop",
   "productName": "离线语音转文字",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "本地离线语音转文字桌面应用（Electron + tinyasr WebAssembly）",
   "homepage": "https://github.com/crackeer/offline-asr",
   "author": {
@@ -16,8 +16,6 @@
     "models": "node tools/fetch-models.mjs",
     "verify:wasm": "node tools/verify-wasm.mjs",
     "verify:worker": "node tools/verify-worker.mjs",
-    "verify:polish": "node tools/verify-polish.mjs",
-    "stub": "node tools/polish-stub-server.mjs",
     "smoke": "electron tools/smoke-electron.js",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <!-- 'wasm-unsafe-eval' 是 Chromium 编译 WebAssembly 所必需的；worker 用同源脚本 -->
-    <!-- 润色的网络请求在主进程发，所以 connect-src 仍然是 'self'，不用为联网放宽 CSP -->
+    <!-- 页面不联网：connect-src 是 'self'，识别与文字都在本机 -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self'"
@@ -12,14 +12,6 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <header class="top">
-      <div class="brand">
-        离线语音转文字
-        <span class="tag">本地离线 · tinyasr</span>
-      </div>
-      <div class="engine" id="engine">引擎：启动中…</div>
-    </header>
-
     <main>
       <section class="toolbar">
         <label class="field">
@@ -29,16 +21,6 @@
         <button id="rec" class="primary" disabled>开始录音</button>
         <span class="divider"></span>
         <button id="copy" disabled title="复制当前文本到剪贴板">复制</button>
-        <div class="polish-wrap">
-          <button id="polish" class="polish-main" disabled title="AI 修改当前文本">AI 修改</button>
-          <button id="polishCaret" class="polish-caret" disabled title="选择修改方式">▾</button>
-          <div class="menu" id="polishMenu" hidden>
-            <div class="menu-note" id="polishMenuNote">选择风格</div>
-            <div id="polishMenuList"></div>
-            <div class="menu-sep"></div>
-            <button class="menu-item" data-act="settings">设置模型…</button>
-          </div>
-        </div>
         <button id="clear" disabled>清空</button>
       </section>
 
@@ -72,91 +54,9 @@
 
       <section class="statusbar">
         <span id="status">正在检查模型文件…</span>
-        <button class="link" id="undoPolish" hidden>撤销润色</button>
+        <span class="engine" id="engine">引擎：启动中…</span>
       </section>
     </main>
-
-    <footer class="bottom">
-      <span class="path" id="modeldir"></span>
-      <button id="opendir" class="link">打开模型目录</button>
-    </footer>
-
-    <div class="modal" id="settingsModal" hidden>
-      <div class="modal-card">
-        <div class="modal-head">
-          润色设置
-          <span class="modal-sub">识别始终离线；只有润色会联网</span>
-        </div>
-        <div class="modal-body">
-          <label class="row">
-            <span>服务预设</span>
-            <select id="setPreset"></select>
-          </label>
-          <label class="row">
-            <span>服务地址</span>
-            <input id="setBase" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com/v1" />
-          </label>
-          <label class="row">
-            <span>模型名</span>
-            <input id="setModel" spellcheck="false" autocomplete="off" placeholder="deepseek-chat" />
-          </label>
-          <label class="row">
-            <span>API Key</span>
-            <input id="setKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-…" />
-          </label>
-          <div class="row note" id="setKeyState"></div>
-          <div class="row">
-            <span>限额</span>
-            <span class="inline"><input id="setPerMin" type="number" min="1" max="30" /> 次/分钟</span>
-            <span class="inline"><input id="setPerDay" type="number" min="1" max="1000" /> 次/天</span>
-          </div>
-          <div class="row note" id="setUsage"></div>
-          <div class="row note" id="setTest"></div>
-        </div>
-        <div class="modal-foot">
-          <button id="setTestBtn">测试连接</button>
-          <button id="setResetUsage" class="link">清零今日计数</button>
-          <span class="grow"></span>
-          <button id="setCancel">取消</button>
-          <button id="setSave" class="primary">保存</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="modal" id="privacyModal" hidden>
-      <div class="modal-card narrow">
-        <div class="modal-head">润色会把文字发到服务端</div>
-        <div class="modal-body">
-          <p>润色会把这段文字发送到你配置的服务：<code id="privacyHost"></code>。</p>
-          <p>语音和音频始终留在本机，不会上传；但<strong>文字会离开这台电脑</strong>。</p>
-          <label class="check"><input type="checkbox" id="privacyAck" /> 我已了解，不再提醒</label>
-        </div>
-        <div class="modal-foot">
-          <span class="grow"></span>
-          <button id="privacyCancel">取消</button>
-          <button id="privacyOk" class="primary">继续润色</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="modal" id="polishModal" hidden>
-      <div class="modal-card">
-        <div class="modal-head">
-          <span id="polishTitle">润色</span>
-          <span class="modal-sub" id="polishTarget"></span>
-        </div>
-        <div class="modal-body">
-          <div class="polish-body" id="polishBody"></div>
-          <div class="polish-guard" id="polishGuard" hidden></div>
-        </div>
-        <div class="modal-foot">
-          <button id="polishRetry" hidden>重试</button>
-          <span class="grow"></span>
-          <button id="polishDiscard">放弃</button>
-          <button id="polishApply" class="primary" disabled>采用</button>
-        </div>
-      </div>
-    </div>
 
     <div class="toast" id="toast" hidden></div>
 

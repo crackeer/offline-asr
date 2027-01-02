@@ -1,13 +1,13 @@
 'use strict';
 // 主进程：窗口 + 菜单 + app:// 协议 + 模型目录 + IPC（保存文本 / 复制 / 历史记录 / 麦克风权限）。
 // 骨架阶段的取舍：没有托盘、没有设置页，只有一个窗口和一个 Worker；历史记录是 userData 下的一个 json。
-
 const { app, BrowserWindow, session, Menu } = require('electron');
 const path = require('node:path');
 
 const { SCHEME, HOST, registerScheme, registerHandler, origin } = require('./protocol');
 const models = require('./models');
 const { setupIpc } = require('./ipc');
+const { buildTemplate: buildMenuTemplate } = require('./menu');
 
 // 显示名统一在这里：窗口标题、菜单栏、安装包名都用「离线语音转文字」，appId 仍是 dev.tinyasr.desktop
 const APP_NAME = '离线语音转文字';
@@ -27,65 +27,11 @@ const roots = () => ({
 /** @type {BrowserWindow|null} */
 let win = null;
 
-// 菜单项只发命令，具体做什么由渲染进程决定（润色状态机在 app.js 里）
-function sendCommand(focused, cmd) {
-  const target = focused || win;
-  if (target && !target.isDestroyed()) target.webContents.send('menu:command', cmd);
-}
-
 // macOS 菜单栏左上角显示的是 app bundle 的名字（打包后 = productName）；这里只保证菜单结构对，
 // 并且「编辑」菜单存在——否则编辑框里的 ⌘C / ⌘V 快捷键不生效。
 function setupMenu() {
   if (process.platform !== 'darwin') return; // Windows / Linux 用 Electron 默认菜单
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: APP_NAME,
-        submenu: [
-          { role: 'about', label: `关于${APP_NAME}` },
-          { type: 'separator' },
-          {
-            label: '设置…',
-            accelerator: 'CmdOrCtrl+,',
-            click: (_item, focused) => sendCommand(focused, 'settings'),
-          },
-          { type: 'separator' },
-          { role: 'hide', label: `隐藏${APP_NAME}` },
-          { role: 'hideOthers', label: '隐藏其他' },
-          { role: 'unhide', label: '全部显示' },
-          { type: 'separator' },
-          { role: 'quit', label: `退出${APP_NAME}` },
-        ],
-      },
-      {
-        label: '编辑',
-        submenu: [
-          { role: 'undo', label: '撤销' },
-          { role: 'redo', label: '重做' },
-          { type: 'separator' },
-          { role: 'cut', label: '剪切' },
-          { role: 'copy', label: '复制' },
-          { role: 'paste', label: '粘贴' },
-          { role: 'selectAll', label: '全选' },
-          { type: 'separator' },
-          {
-            // 键盘党不必去工具栏找按钮
-            label: '润色当前文本',
-            accelerator: 'CmdOrCtrl+Shift+P',
-            click: (_item, focused) => sendCommand(focused, 'polish'),
-          },
-        ],
-      },
-      {
-        label: '窗口',
-        submenu: [
-          { role: 'minimize', label: '最小化' },
-          { role: 'zoom', label: '缩放' },
-          { role: 'close', label: '关闭窗口' },
-        ],
-      },
-    ])
-  );
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate({ appName: APP_NAME })));
 }
 
 function createWindow() {
