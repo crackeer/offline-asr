@@ -1,0 +1,109 @@
+name: build
+
+# 三平台安装包：Windows(NSIS) / macOS(dmg+zip) / Linux(deb+rpm+AppImage)
+# 触发：手动、打 v* 标签、push 到 main
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: windows-x64
+            os: windows-latest
+            script: dist:win
+          - artifact: macos-arm64
+            os: macos-latest
+            script: dist:mac
+          - artifact: linux-x64
+            os: ubuntu-latest
+            script: dist:linux
+    env:
+      # 没有签名证书：让 electron-builder 不要去找钥匙串里的身份，直接用未签名包
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # rpm 目标需要 rpm 与 fakeroot；deb 走 electron-builder 自带的 fpm
+      - name: 安装 Linux 打包依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm fakeroot
+
+      - name: npm ci
+        run: npm ci
+
+      # models/ 被 .gitignore 排掉，但应用没有模型跑不起来：构建前先下到 ./models
+      # 脚本本身下载失败只打印「失败：…」并继续（退出码仍是 0），所以下一步必须自己校验
+      - name: 下载模型
+        run: npm run models
+
+      - name: 校验模型文件
+        shell: bash
+        run: |
+          set -uo pipefail
+          fail=0
+          check() {
+            f="models/$1"; min="$2"
+            if [ ! -f "$f" ]; then
+              echo "::error::缺少模型文件 $f"
+              fail=1
+            else
+              sz=$(wc -c < "$f" | tr -d ' ')
+              if [ "$sz" -lt "$min" ]; then
+                echo "::error::$f 只有 $sz 字节（应 >= $min）"
+                fail=1
+              else
+                echo "ok  $f  $((sz / 1024 / 1024)) MB"
+              fi
+            fi
+          }
+          check zh.tzf 20000000
+          check en-ru-uk.tzf 20000000
+          check silero_vad.onnx 1000000
+          check tinypar.tpar 100000
+          if [ "$fail" -ne 0 ]; then
+            echo "模型没下齐，构建中止（可以手动从 https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/<文件名>.gz 取）"
+            exit 1
+          fi
+
+      - name: 打包（${{ matrix.script }}）
+        run: npm run ${{ matrix.script }}
+
+      - name: 列出产物
+        shell: bash
+        run: ls -l dist | tail -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+            dist/*.blockmap
