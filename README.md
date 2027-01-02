@@ -347,6 +347,10 @@ CI（`.github/workflows/build.yml`）：push 到 `main`、打 `v*` 标签或手�
 而 rpm ≥ 4.19（如 `ubuntu-latest` 已到 26.04 + rpm 6.0.1）忽略该宏，rpm 目标会在 rpmbuild 阶段
 以 `error: File not found: …/BUILD/<name>-<ver>-build/BUILDROOT/…` 报错；workflow 里也加了 rpm 版本断言提前拦住。
 
+发版：push `main` 与手动触发只上传 artifact；**打 `v*` 标签**才会多跑一个 `release` job，
+把三平台的安装包（exe / dmg / zip / deb / rpm / AppImage + blockmap）挂到同一条 Release 上。
+Release 默认是**草稿**（安装包都没签名，先人工验再 Publish），`gh release upload --clobber` 保证同一 tag 重跑能覆盖资产。
+
 配置在 `package.json` 的 `build` 里，要点：
 
 - `appId` 固定 `dev.tinyasr.desktop`；`productName` 是「离线语音转文字」，所以产物是 `离线语音转文字-0.4.0-arm64.dmg` / `-mac.zip`，

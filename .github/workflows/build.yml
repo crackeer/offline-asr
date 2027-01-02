@@ -2,6 +2,8 @@ name: build
 
 # 三平台安装包：Windows(NSIS) / macOS(dmg+zip) / Linux(deb+rpm+AppImage)
 # 触发：手动、打 v* 标签、push 到 main
+#   - push main / 手动：只上传 artifact，不发 Release
+#   - 打 v* 标签：三个平台构建完后，由单独的 release job 把全部安装包挂到同一条 Release（草稿）
 on:
   workflow_dispatch:
   push:
@@ -9,6 +11,10 @@ on:
       - main
     tags:
       - 'v*'
+
+# 默认只读；只有 release job 需要 contents: write（见文件末尾）
+permissions:
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -121,3 +127,50 @@ jobs:
             dist/*.rpm
             dist/*.AppImage
             dist/*.blockmap
+
+  # 只有打 v* 标签才发 Release。三个平台是矩阵 job，如果各自去写同一条 Release
+  # 会互相打架（并发创建/上传同名资产），所以统一由这个 job 收齐 artifact 后写一次。
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 检查收齐了三平台安装包
+        shell: bash
+        run: |
+          ls -l artifacts/*/ || true
+          missing=0
+          for pat in 'artifacts/*/*.exe' 'artifacts/*/*.dmg' 'artifacts/*/*.deb' 'artifacts/*/*.rpm'; do
+            if ! ls $pat >/dev/null 2>&1; then
+              echo "::error::缺少 $pat"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+      # 用 gh 而不是第三方 action：--clobber 天然支持「已存在就覆盖」，
+      # 同一 tag 重跑不会因为资产同名而失败（action-gh-release 在这一点上要额外配置）。
+      - name: 创建 / 更新 Release 并上传安装包
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag 已存在，直接覆盖同名资产"
+          else
+            # 默认建成草稿：安装包都没签名，先人工验一遍再手动 Publish
+            # 注意 gh 里 --notes 与 --generate-notes 互斥，只能用一个
+            gh release create "$tag" --draft --title "$tag" \
+              --notes "三平台安装包（Windows NSIS / macOS dmg+zip / Linux deb+rpm+AppImage），均未签名；首次打开需在系统设置里放行。"
+          fi
+          gh release upload "$tag" artifacts/*/* --clobber
+          gh release view "$tag" --json isDraft,assets -q '"draft=" + (.isDraft|tostring) + " 资产：" + ([.assets[].name] | join(", "))'
