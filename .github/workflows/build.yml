@@ -29,8 +29,12 @@ jobs:
           - artifact: macos-arm64
             os: macos-latest
             script: dist:mac
+          # 固定 24.04：electron-builder 25 内置的 fpm 1.9.3（2018 年）靠
+          # --define "buildroot …/BUILD" 往 buildroot 里放文件；rpm >= 4.19（ubuntu-26.04 上是 6.0.1）
+          # 已经忽略这个宏，改按 %{_buildrootdir}/%{name}-%{version}-… 找，导致每个文件都
+          # "error: File not found"，rpm 目标必挂。24.04 是 rpm 4.18.2，实测可正常产出 deb/rpm。
           - artifact: linux-x64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             script: dist:linux
     env:
       # 没有签名证书：让 electron-builder 不要去找钥匙串里的身份，直接用未签名包
@@ -47,8 +51,18 @@ jobs:
       - name: 安装 Linux 打包依赖
         if: runner.os == 'Linux'
         run: |
+          echo "runner: $(. /etc/os-release && echo "$PRETTY_NAME")"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends rpm fakeroot
+          echo "rpm: $(rpm --version)"
+          # fpm 1.9.3 与 rpm >= 4.19 不兼容（buildroot 宏被忽略，报 File not found），
+          # runner 镜像升级后这里要显式拦住，别让人对着一条没头没尾的 rpmbuild 失败排查
+          v=$(rpm --version | awk '{print $3}')
+          major=${v%%.*}; minor=$(echo "$v" | cut -d. -f2)
+          if [ "$major" -gt 4 ] || { [ "$major" -eq 4 ] && [ "$minor" -ge 19 ]; }; then
+            echo "::error::rpm $v 太新：electron-builder 25 的 fpm 1.9.3 只在 rpm < 4.19 上能生成 rpm，请把 runs-on 换回 ubuntu-24.04"
+            exit 1
+          fi
 
       - name: npm ci
         run: npm ci

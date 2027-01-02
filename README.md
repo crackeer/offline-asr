@@ -337,8 +337,15 @@ IPC 一览：
 ```bash
 npm run dist:mac     # macOS：dmg + zip（arm64，产物名跟着 productName）
 npm run dist:win     # Windows NSIS 安装包
-npm run dist:linux   # Linux AppImage
+npm run dist:linux   # Linux AppImage + deb + rpm
 ```
+
+CI（`.github/workflows/build.yml`）：push 到 `main`、打 `v*` 标签或手动触发，三平台各跑一个 job
+（`windows-x64` / `macos-arm64` / `linux-x64`），产物用 `upload-artifact` 上传；
+构建前先 `npm run models` 把模型下到 `models/`，再强校验四个必需文件（脚本下载失败退出码仍是 0，所以必须二次校验）。
+**Linux job 固定 `ubuntu-24.04`**：electron-builder 25 内置的 fpm 1.9.3 依赖 rpm 的 `buildroot` 宏，
+而 rpm ≥ 4.19（如 `ubuntu-latest` 已到 26.04 + rpm 6.0.1）忽略该宏，rpm 目标会在 rpmbuild 阶段
+以 `error: File not found: …/BUILD/<name>-<ver>-build/BUILDROOT/…` 报错；workflow 里也加了 rpm 版本断言提前拦住。
 
 配置在 `package.json` 的 `build` 里，要点：
 
